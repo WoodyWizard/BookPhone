@@ -16,7 +16,7 @@
 
 ---
 
-BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, and `HTML` files into a fast, editorial-grade reading library on Android. Read completely offline with instant 1-tap EN-to-RU translation, personal `i+1` vocabulary matching, multi-voice Kokoro-82M neural audiobooks, zero-spoiler AI companion tools, colored margin notes, Obsidian/Anki exports, and conflict-free Syncthing progress sync.
+BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, and `HTML` files into a fast, editorial-grade reading library on Android. Read completely offline with instant 1-tap EN-to-RU translation, built-in English & Russian word definitions, personal `i+1` vocabulary matching, gapless screen-off neural audiobooks (Kokoro-82M for English + Piper FP32 with 2.45M-wordform stress G2P for Russian), zero-spoiler AI companion tools, colored margin notes, Obsidian/Anki exports, and conflict-free Syncthing progress sync.
 
 ## Screenshots
 
@@ -62,6 +62,29 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
     <td align="center" width="25%">
       <img src="docs/screenshots/09_zero_spoiler_chat.png" width="210" alt="Zero-Spoiler Ask Book Chat" /><br />
       <sub><b>Zero-Spoiler Ask Book Chat</b></sub>
+    </td>
+  </tr>
+</table>
+
+### Offline EN/RU Definitions, Gapless Russian Voices & Lock-Screen Audio
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/15_en_definition.png" width="210" alt="Offline English WordNet Definition" /><br />
+      <sub><b>1-Tap EN-&gt;RU + WordNet Definition</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/16_ru_definition.png" width="210" alt="Offline Russian Wiktionary Definition" /><br />
+      <sub><b>1-Tap RU Definition &amp; Stress</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/17_ru_piper_voices.png" width="210" alt="Offline Russian Piper FP32 Voices" /><br />
+      <sub><b>Russian Piper FP32 Offline Voices</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/18_media_lockscreen.png" width="210" alt="Lock-Screen MediaStyle Player" /><br />
+      <sub><b>Screen-Off Lock-Screen Player</b></sub>
     </td>
   </tr>
 </table>
@@ -119,15 +142,18 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 
 ### Distraction-Free Editorial Reader & Bilingual Study
 - **4 Reading Themes & Custom Typography:** Warm Paper, Sepia, Night, and AMOLED Black themes, Literata / Georgia / Inter / Dyslexia-friendly fonts, configurable margins and line height, Paged mode with fast page-turn animation, Scroll mode, and Volume-key paging.
-- **Instant 1-Tap EN-to-RU Translation (100% Offline):** Bundled 2.7 MB lemmatized English-Russian dictionary with IPA transcription, phrasal verb hints, phrase expansion (`< word >`), double-tap full-sentence translation via offline ML Kit, and SM-2 spaced-repetition flashcards with Anki `.tsv` export.
+- **Instant 1-Tap EN-to-RU Translation & Offline EN/RU Definitions (100% Offline):** Bundled lemmatized English-Russian dictionary with IPA transcription and phrasal verb hints, **plus 145,000+ English explanatory definitions** (Open English WordNet 2026) and **275,000+ Russian explanatory definitions** (Russian Wiktionary) with stress marks, usage examples, synonyms, and a Russian inflected-form lemmatizer. Also includes phrase expansion (`< word >`), double-tap full-sentence translation via offline ML Kit, and SM-2 spaced-repetition flashcards with Anki `.tsv` export.
 - **Personal `i+1` Vocabulary Compass:** Computes your active vocabulary size from saved cards, lookup history, and calibrated CEFR baseline (`A2` to `C2`), then profiles your entire English shelf to highlight your ideal `94.5% - 98.5%` comprehension sweet spot.
 - **Full-Book AI Translation, Bilingual Curtain & Paragraph Repair:** Connect any OpenAI-compatible API (OpenRouter, DeepSeek, Gemini, OpenCode, OpenAI) to translate Russian books into literary English or adapt English books to B1/B2/C1 while preserving original paragraphs inside a toggleable Press-to-Peek "Original Curtain" and parallel subtitles. Refine any awkward paragraph manually or with AI without modifying the source file.
 - **Grammar X-Ray & Contextual Nuance:** Analyze tricky English sentences clause-by-clause (tense, literal vs. natural translation, idioms) on demand.
 
-### Multi-Voice Offline Neural Audiobooks (Kokoro-82M)
-- **Studio-Grade Local TTS:** On-demand `~98 MB` Kokoro-82M int8 ONNX voice pack via `sherpa-onnx` with 11 US/UK neural voices, bundled 168k-entry English pronunciation lexicon, gap-free background sentence prefetch, and word-by-word karaoke highlighting.
-- **Multi-Voice Dialogue Casting:** Automatically splits quoted dialogue (`"..."`, `“...”`, `«...»`) from narration, attributes speakers via speech verbs and Co-Reader characters, and assigns distinct contrasting Kokoro voices with per-character voice overrides saved per book.
-- **Vocab-Aware Pacing & Auto-Duck:** Automatically slows to `0.86x` on sentences containing your learning/looked-up words and pauses cleanly whenever you tap a word to look it up.
+### Gapless Screen-Off Offline Neural Audiobooks (EN + RU)
+- **Zero-Gap Persistent Audio Pipeline (Zero Quality Loss):** Streams full native sample-rate audio through a single persistent `AudioTrack`, a 3-sentence-ahead producer queue with cross-chapter lookahead, 5 ms sliding-RMS dead-air trimming with 6 ms cosine anti-click edges, context-aware literary breath pacing, and frame-locked `playbackHeadPosition` karaoke highlighting.
+- **English Studio Voices (Kokoro-82M):** On-demand `~98 MB` Kokoro-82M int8 ONNX voice pack via `sherpa-onnx` with 11 US/UK neural voices and a bundled 168k-entry English pronunciation lexicon.
+- **Russian Studio Voices (Piper VITS FP32 + 2.45M-Wordform Stress G2P):** 4 full-precision offline Russian voices (`Irina`, `Ruslan`, `Denis`, `Dmitri`, `~64 MB` each) driven by a custom Russian IPA G2P engine backed by 2.45 million Wiktionary stressed wordforms and 97,500 unambiguous `ё` restorations, plus gapless `synthesizeToFile()` streaming for Android System TTS (Google / RHVoice / MultiTTS).
+- **Screen-Off Background Playback:** Dedicated `mediaPlayback` ForegroundService (`ImmersionAudioService`), `MediaSessionCompat` + `MediaStyle` lock-screen and Bluetooth headset controls, `PARTIAL_WAKE_LOCK` held strictly while playing, `AudioFocus` ducking/auto-resume, headphone-disconnect auto-pause, and background reading-progress persistence across chapters.
+- **Multi-Voice Dialogue Casting (EN & RU):** Automatically splits quoted and Russian dash-prefixed dialogue (`"..."`, `“...”`, `«...»`, `- ...`) from narration, attributes speakers via EN/RU speech verbs and Co-Reader lore, and casts distinct contrasting voices automatically.
+- **Vocab-Aware Pacing & Auto-Duck:** Automatically slows to `0.86x` on English sentences containing your learning/looked-up words and pauses cleanly whenever you tap a word to look it up.
 
 ### Zero-Spoiler AI Co-Reader
 - **Strict Spoiler Watermark:** Every AI feature is strictly bounded by your current `(chapterIndex, charOffset)` and never sees a single word ahead of your reading spot.
@@ -147,7 +173,7 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 
 ## Privacy & Offline-First Guarantee
 
-- Reading, library indexing, full-text search, 1-tap EN-to-RU dictionary, spaced-repetition flashcards, `i+1` Vocabulary Compass, colored highlights, Markdown/Anki export, PNG Quote Cards, and Kokoro-82M neural narration run **100% locally on your device**.
+- Reading, library indexing, full-text search, 1-tap EN-to-RU dictionary, EN & RU explanatory definitions, spaced-repetition flashcards, `i+1` Vocabulary Compass, colored highlights, Markdown/Anki export, PNG Quote Cards, and EN/RU offline neural narration (Kokoro-82M + Piper FP32) run **100% locally on your device**.
 - Cloud AI features (full-book translation, Grammar X-Ray, Zero-Spoiler Companion AI) are **strictly opt-in** using your own API key (BYOK).
 - **API keys are never exported** into ZIP backups or Syncthing sync archives.
 
@@ -157,8 +183,8 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 
 Grab the latest signed APK from the [Releases](https://github.com/WoodyWizard/BookPhone/releases/latest) page:
 
-- **`BookPhone-v2.3.0-arm64-v8a.apk`** (~65 MB) - recommended for modern 64-bit Android phones and tablets.
-- **`BookPhone-v2.3.0-universal.apk`** (~215 MB) - universal build supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
+- **`BookPhone-v2.5.0-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
+- **`BookPhone-v2.5.0-universal.apk`** (~247 MB) - universal build supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 
 ---
 
@@ -166,13 +192,14 @@ Grab the latest signed APK from the [Releases](https://github.com/WoodyWizard/Bo
 
 - **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, Coil 3
 - **Persistence & Search:** Room SQLite (schema v7 with incremental migrations `1 -> 7`), dedicated WAL FTS5/FTS4 full-text index (`bookphone_fts.db`)
-- **Offline ML & Audio:** `sherpa-onnx` (Kokoro-82M int8 ONNX TTS + bundled English lexicon), Google ML Kit On-Device Translation, Android `TextToSpeech` fallback
+- **Offline ML & Audio:** `sherpa-onnx` (Kokoro-82M EN + Piper VITS FP32 RU with custom `RussianIpaG2p`), `AudioStreamProcessor` (lossless RMS trimming & persistent `AudioTrack`), `ImmersionAudioService` (`MediaSessionCompat` + `PARTIAL_WAKE_LOCK`), Google ML Kit On-Device Translation, gapless Android `TextToSpeech`
+- **Offline Lexical Data:** Open English WordNet 2026 (CC-BY 4.0) & Russian Wiktionary via `kaikki.org` (CC-BY-SA 4.0) for offline EN/RU definitions, `ё` restoration, and 2.45M stressed Russian wordforms
 - **Document Parsers:** Custom streaming parsers for `FB2` / `FB2.ZIP`, `EPUB` (with bilingual sidecar support), `PDF` (`PdfRenderer` + PDFBox reflow), `TXT`, `RTF`, `HTML`
 
 ```text
 app/src/main/java/com/bookphone/app/
 ├── data/
-│   ├── audio/          # Kokoro-82M manager, ImmersionAudioController, DialogueVoiceCaster
+│   ├── audio/          # Kokoro-82M, Russian Piper FP32, RussianIpaG2p, AudioStreamProcessor, ImmersionAudioService
 │   ├── booktranslate/  # OpenAI-compatible client, full-book EPUB translator & difficulty adapter
 │   ├── companion/      # Zero-Spoiler Co-Reader, digests, character lore, free Q&A chat
 │   ├── db/             # Room entities, DAOs, BookPhoneDatabase (v7 migrations)
@@ -182,7 +209,7 @@ app/src/main/java/com/bookphone/app/
 │   ├── search/         # Dedicated WAL SQLite FTS5/FTS4 full-text search engine
 │   ├── smartlib/       # Edition folding, hygiene report, Vibe search, SeriesTrackerEngine
 │   ├── sync/           # 1-Tap ZIP Backup & conflict-free Syncthing two-way merge
-│   └── translate/      # Offline EN-RU dictionary, lemmatizer, ML Kit, Grammar X-Ray, Paragraph repair
+│   └── translate/      # Offline EN-RU dict, EN/RU definitions DB, EN/RU lemmatizers, ML Kit, Grammar X-Ray
 └── ui/
     ├── home/           # Home dashboard, reading streak, Tonight's Pick, i+1 Compass entry
     ├── library/        # Library tabs, FTS search UI, Series tracker, Hygiene & Translation sheets

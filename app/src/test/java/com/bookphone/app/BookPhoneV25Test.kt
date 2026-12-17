@@ -2,6 +2,7 @@ package com.bookphone.app
 
 import com.bookphone.app.data.audio.AudioStreamProcessor
 import com.bookphone.app.data.audio.DialogueVoiceCaster
+import com.bookphone.app.data.audio.RussianIpaG2p
 import com.bookphone.app.data.audio.RussianTextNormalizer
 import com.bookphone.app.data.translate.RussianLemmatizer
 import org.junit.Assert.assertEquals
@@ -92,6 +93,26 @@ class BookPhoneV25Test {
         assertEquals(2, stereoDecoded.samples.size)
         assertTrue(abs(stereoDecoded.samples[0] - 0.25f) < 0.01f)
         assertTrue(abs(stereoDecoded.samples[1] + 0.25f) < 0.01f)
+    }
+
+    @Test
+    fun russianIpaG2pProducesExactEspeakPiperPhonemesWithOrthoepy() {
+        val sentenceIpa = RussianIpaG2p.textToPiperIpa("Глава один: Орбита. Корабль шёл вперёд.")
+        assertTrue("Expected retroflex l and stress in 'глава': $sentenceIpa", sentenceIpa.contains("ɡɭʌvˈɑ"))
+        assertTrue("Expected soft d and stress in 'один': $sentenceIpa", sentenceIpa.contains("ʌdʲˈin"))
+        assertTrue("Expected 'орбита' stressed on i: $sentenceIpa", sentenceIpa.contains("ʌrbʲˈita"))
+        assertTrue("Expected 'корабль' stressed on a: $sentenceIpa", sentenceIpa.contains("kʌrˈɑbɭʲ"))
+        assertTrue("Expected 'шёл' -> ʃˈoɭ: $sentenceIpa", sentenceIpa.contains("ʃˈoɭ"))
+        assertTrue("Expected 'вперёд' devoiced & palatalized: $sentenceIpa", sentenceIpa.contains("fpʲɪrʲˈɵt"))
+
+        assertEquals("ʃtˈo", RussianIpaG2p.wordToIpa("что"))
+        assertEquals("jɪvˈo", RussianIpaG2p.wordToIpa("его"))
+        assertEquals("kʌnʲˈeʃnʌ", RussianIpaG2p.wordToIpa("конечно"))
+        assertEquals("dˈup", RussianIpaG2p.wordToIpa("дуб"))
+
+        val codepoints = RussianIpaG2p.toCodepointsArray(sentenceIpa)
+        assertEquals(1, codepoints.size)
+        assertTrue(codepoints[0].size > 20)
     }
 
     private fun buildTestWav(sampleRate: Int, channels: Int, samples: ShortArray): ByteArray {

@@ -3,6 +3,7 @@ package com.bookphone.app
 import android.app.Application
 import com.bookphone.app.data.audio.ImmersionAudioController
 import com.bookphone.app.data.audio.KokoroModelManager
+import com.bookphone.app.data.audio.RussianIpaG2p
 import com.bookphone.app.data.audio.RussianPiperModelManager
 import com.bookphone.app.data.audio.RussianTextNormalizer
 import com.bookphone.app.data.booktranslate.BookTranslationManager
@@ -78,6 +79,7 @@ class BookPhoneApplication : Application() {
         appScope.launch(Dispatchers.IO) {
             translationEngine.warmUp()
             RussianTextNormalizer.warmUp(applicationContext)
+            RussianIpaG2p.warmUp(applicationContext)
         }
     }
 

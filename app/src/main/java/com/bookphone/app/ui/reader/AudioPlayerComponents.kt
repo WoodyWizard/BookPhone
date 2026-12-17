@@ -668,7 +668,7 @@ fun RussianPiperVoicePackCard(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Russian Offline Neural Voices (Piper FP16)",
+                        text = "Russian Offline Neural Voices (Piper FP32)",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = primaryText
@@ -679,7 +679,7 @@ fun RussianPiperVoicePackCard(
                         } else if (packState.anyReady) {
                             "100% offline with 97k 'ё' stress restoration · Add a 2nd voice for Multi-Voice dialogues"
                         } else {
-                            "~34 MB per voice · Gapless 22 kHz Russian narration with automatic 'ё' restoration"
+                            "~64 MB per voice (full precision) · Gapless 22 kHz Russian narration with 'ё' restoration"
                         },
                         fontSize = 11.5.sp,
                         color = secondaryText

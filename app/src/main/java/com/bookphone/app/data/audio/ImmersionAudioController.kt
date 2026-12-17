@@ -19,6 +19,7 @@ import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.prefs.ReaderPreferences
 import com.bookphone.app.data.translate.EnglishLemmatizer
 import com.bookphone.app.data.translate.WordMemoryLevel
+import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -850,6 +851,7 @@ class ImmersionAudioController(
         val isRussian = bookLang.equals("ru", ignoreCase = true)
         if (isRussian) {
             RussianTextNormalizer.warmUp(context)
+            RussianIpaG2p.warmUp(context)
         }
 
         val kokoroTts: OfflineTts? = if (backend == ResolvedBackend.KOKORO_EN) {
@@ -995,14 +997,18 @@ class ImmersionAudioController(
                                 engineLabel = "Piper · ${chosenRuVoice.shortTag}"
                                 voiceLogTag = "piper=${chosenRuVoice.displayName}"
                                 val piper = ensureRussianPiperInstance(chosenRuVoice)
-                                val audio = if (piper != null) {
+                                val ipa = RussianIpaG2p.textToPiperIpa(normText, context)
+                                val codepoints = RussianIpaG2p.toCodepointsArray(ipa)
+                                val audio = if (piper != null && codepoints.isNotEmpty()) {
                                     runCatching {
                                         synchronized(ttsLock) {
-                                            piper.generate(
-                                                text = normText,
+                                            val genCfg = GenerationConfig(
+                                                silenceScale = 0.05f,
+                                                speed = pacing.effectiveSpeed,
                                                 sid = 0,
-                                                speed = pacing.effectiveSpeed
+                                                phonemeCodepoints = codepoints
                                             )
+                                            piper.generateWithConfig(text = "", config = genCfg)
                                         }
                                     }.getOrNull()
                                 } else null

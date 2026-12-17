@@ -29,36 +29,36 @@ enum class RussianPiperVoice(
     val approxSizeLabel: String
 ) {
     IRINA(
-        id = "vits-piper-ru_RU-irina-medium-fp16",
+        id = "vits-piper-ru_RU-irina-medium",
         displayName = "Irina",
         gender = "Female",
         styleLabel = "Warm Literary (RU)",
-        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-irina-medium-fp16.tar.bz2",
-        approxSizeLabel = "~34 MB"
+        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-irina-medium.tar.bz2",
+        approxSizeLabel = "~64 MB"
     ),
     RUSLAN(
-        id = "vits-piper-ru_RU-ruslan-medium-fp16",
+        id = "vits-piper-ru_RU-ruslan-medium",
         displayName = "Ruslan",
         gender = "Male",
         styleLabel = "Deep Narrator (RU)",
-        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-ruslan-medium-fp16.tar.bz2",
-        approxSizeLabel = "~34 MB"
+        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-ruslan-medium.tar.bz2",
+        approxSizeLabel = "~64 MB"
     ),
     DENIS(
-        id = "vits-piper-ru_RU-denis-medium-fp16",
+        id = "vits-piper-ru_RU-denis-medium",
         displayName = "Denis",
         gender = "Male",
         styleLabel = "Calm Studio (RU)",
-        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-denis-medium-fp16.tar.bz2",
-        approxSizeLabel = "~34 MB"
+        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-denis-medium.tar.bz2",
+        approxSizeLabel = "~64 MB"
     ),
     DMITRI(
-        id = "vits-piper-ru_RU-dmitri-medium-fp16",
+        id = "vits-piper-ru_RU-dmitri-medium",
         displayName = "Dmitri",
         gender = "Male",
         styleLabel = "Expressive (RU)",
-        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium-fp16.tar.bz2",
-        approxSizeLabel = "~34 MB"
+        archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2",
+        approxSizeLabel = "~64 MB"
     );
 
     val shortTag: String get() = "$displayName (RU)"

@@ -2,7 +2,9 @@ package com.bookphone.app.data.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
@@ -10,12 +12,12 @@ import android.speech.tts.UtteranceProgressListener
 import com.bookphone.app.data.db.BookPhoneDatabase
 import com.bookphone.app.data.db.CharacterVoiceCastEntity
 import com.bookphone.app.data.db.LoreEntity
+import com.bookphone.app.data.db.ReadingStatus
 import com.bookphone.app.data.parser.BookDocument
 import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.prefs.ReaderPreferences
 import com.bookphone.app.data.translate.EnglishLemmatizer
 import com.bookphone.app.data.translate.WordMemoryLevel
-import com.k2fsa.sherpa.onnx.GeneratedAudio
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -23,23 +25,23 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
-import kotlin.math.roundToInt
 
 enum class ImmersionEngineMode(val label: String, val subtitle: String) {
     AUTO("Auto", "Uses Kokoro-82M neural voice when downloaded, instant Android TTS otherwise"),
@@ -62,6 +64,11 @@ data class AudioPlaybackState(
     val isActive: Boolean = false,
     val isPlaying: Boolean = false,
     val isSynthesizing: Boolean = false,
+    val bookId: Long = -1L,
+    val bookTitle: String = "",
+    val bookAuthor: String = "",
+    val chapterTitle: String = "",
+    val coverPath: String? = null,
     val chapterIndex: Int = 0,
     val blockIndex: Int = -1,
     val wordStartInBlock: Int = 0,
@@ -78,17 +85,23 @@ data class AudioPlaybackState(
     val multiVoiceCasting: Boolean = true,
     val isDialogueTurn: Boolean = false,
     val activeSpeakerName: String = "",
+    val bufferedAheadCount: Int = 0,
     val characterCast: List<CharacterVoiceCastEntity> = emptyList(),
     val statusError: String? = null
 )
 
 /**
- * Dual-backend Offline Immersion Reading controller:
- * 1. Kokoro-82M int8 ONNX via sherpa-onnx (11 US/UK neural voices, Multi-Voice dialogue casting,
- *    async voice-aware lookahead buffer + AudioTrack)
+ * Dual-backend Offline Immersion Reading controller (v2.4.0 Gapless + Screen-Off Engine):
+ * 1. Kokoro-82M int8 ONNX via sherpa-onnx (11 US/UK neural voices, Multi-Voice dialogue casting):
+ *    - Single persistent 24 kHz 16-bit PCM AudioTrack (zero HAL open/close latency between sentences)
+ *    - 3-sentence-ahead producer-consumer Channel pipeline with cross-chapter lookahead
+ *    - Lossless amplitude-envelope silence trimming + 6 ms C1 cosine anti-click ramp + natural
+ *      context-aware literary breath pauses (zero audio quality loss!)
+ *    - Frame-locked karaoke sync via AudioTrack.playbackHeadPosition
  * 2. Built-in Android TextToSpeech with UtteranceProgressListener.onRangeStart() word-by-word karaoke
- * Plus Vocab-Aware Pacing (auto-slows 0.86x on sentences containing learning/looked-up words)
- * and Auto-Duck on 1-tap lookup (pauses cleanly & rewinds to sentence start upon dismiss).
+ * 3. Full Android background playback support: AudioFocus (transient pause/resume & ducking),
+ *    ForegroundService + MediaSession + Partial WakeLock lifecycle coordination, and periodic
+ *    background reading-progress persistence across chapters while screen is off.
  */
 class ImmersionAudioController(
     private val context: Context,
@@ -97,7 +110,9 @@ class ImmersionAudioController(
     private val preferences: ReaderPreferences,
     private val appScope: CoroutineScope
 ) {
+    private val bookDao = database.bookDao()
     private val companionDao = database.companionDao()
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private val _state = MutableStateFlow(
         AudioPlaybackState(multiVoiceCasting = preferences.settings.value.multiVoiceCasting)
@@ -110,7 +125,9 @@ class ImmersionAudioController(
     @Volatile
     private var savedCastMap: Map<String, CharacterVoiceCastEntity> = emptyMap()
     private var currentWordMemoryProvider: () -> Map<String, WordMemoryLevel> = { emptyMap() }
+    @Volatile
     private var chapterSegments: List<SentenceSegment> = emptyList()
+    @Volatile
     private var segmentCursor: Int = 0
     private var playbackJob: Job? = null
 
@@ -124,9 +141,70 @@ class ImmersionAudioController(
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
     @Volatile
+    private var currentTrackVolume: Float = 1.0f
+    @Volatile
     private var pausedByLookup = false
     @Volatile
+    private var pausedByAudioFocus = false
+    @Volatile
     private var currentUtteranceDeferred: CompletableDeferred<Unit>? = null
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedByAudioFocus = false
+                if (_state.value.isActive && _state.value.isPlaying) {
+                    pauseInternal(abandonFocus = true)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (_state.value.isActive && _state.value.isPlaying) {
+                    pausedByAudioFocus = true
+                    pauseInternal(abandonFocus = false)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                currentTrackVolume = 0.25f
+                runCatching { activeAudioTrack?.setVolume(0.25f) }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                currentTrackVolume = 1.0f
+                runCatching { activeAudioTrack?.setVolume(1.0f) }
+                if (pausedByAudioFocus && _state.value.isActive && !_state.value.isPlaying) {
+                    pausedByAudioFocus = false
+                    _state.value = _state.value.copy(isPlaying = true, statusError = null)
+                    ImmersionAudioService.start(context)
+                    launchPlaybackLoop()
+                }
+            }
+        }
+    }
+
+    private data class PreparedKokoroItem(
+        val chapterIndex: Int,
+        val segmentIndex: Int,
+        val chapterTitle: String,
+        val seg: SentenceSegment,
+        val pcm16: ShortArray,
+        val breathPcm: ShortArray,
+        val sampleRate: Int,
+        val wordTimings: List<Pair<Float, IntRange>>,
+        val pacing: VocabPacingResult,
+        val engineLabel: String,
+        val isDialogueTurn: Boolean,
+        val activeSpeakerName: String,
+        val isFailure: Boolean = false
+    )
+
+    private data class QueuedPlaybackWindow(
+        val windowId: Long,
+        val startFrame: Long,
+        val speechEndFrame: Long,
+        val totalEndFrame: Long,
+        val item: PreparedKokoroItem
+    )
 
     fun prepareCastForBook(bookId: Long, loreEntities: List<LoreEntity>) {
         if (bookId <= 0L) return
@@ -154,12 +232,16 @@ class ImmersionAudioController(
         chapterIndex: Int,
         startBlockIndex: Int,
         wordMemoryProvider: () -> Map<String, WordMemoryLevel>,
-        loreEntities: List<LoreEntity> = emptyList()
+        loreEntities: List<LoreEntity> = emptyList(),
+        bookTitle: String = "",
+        bookAuthor: String = "",
+        coverPath: String? = null
     ) {
         currentBookId = bookId
         currentDoc = document
         currentWordMemoryProvider = wordMemoryProvider
         pausedByLookup = false
+        pausedByAudioFocus = false
         if (loreEntities.isNotEmpty()) {
             knownCharacterNames = loreEntities
                 .filter { it.category.equals("CHARACTER", ignoreCase = true) }
@@ -183,9 +265,19 @@ class ImmersionAudioController(
             return
         }
 
-        // Refresh saved & auto-detected character cast from Room asynchronously (and pick up speakers in this chapter)
+        // Refresh saved & auto-detected character cast and book metadata from Room asynchronously
         if (bookId > 0L) {
             appScope.launch(Dispatchers.IO) {
+                if (bookTitle.isBlank() || coverPath == null) {
+                    val bookRow = runCatching { bookDao.getBookById(bookId) }.getOrNull()
+                    if (bookRow != null) {
+                        _state.value = _state.value.copy(
+                            bookTitle = _state.value.bookTitle.ifBlank { bookRow.title },
+                            bookAuthor = _state.value.bookAuthor.ifBlank { bookRow.authorNormalized },
+                            coverPath = _state.value.coverPath ?: bookRow.coverPath
+                        )
+                    }
+                }
                 val savedList = companionDao.getVoiceCastSync(bookId)
                 val savedByKey = savedList.associateBy { it.speakerKey }
                 val loreNow = if (loreEntities.isNotEmpty()) loreEntities else companionDao.getLoreUpToSync(bookId, safeCh)
@@ -195,7 +287,6 @@ class ImmersionAudioController(
                     narratorVoice = _state.value.kokoroVoice,
                     existingCast = savedByKey
                 ).toMutableList()
-                // Also register named dialogue speakers detected directly in the active chapter
                 val existingKeys = autoCast.mapTo(HashSet()) { it.speakerKey }
                 for (seg in chapterSegments) {
                     if (seg.isDialogue && !seg.speakerKey.startsWith("__") && existingKeys.add(seg.speakerKey)) {
@@ -224,12 +315,25 @@ class ImmersionAudioController(
         segmentCursor = chapterSegments.indexOfFirst { it.blockIndex >= startBlockIndex }
             .takeIf { it >= 0 } ?: 0
 
+        val resolvedTitle = bookTitle.ifBlank { document.title.ifBlank { "BookPhone Audio" } }
+        val resolvedAuthor = bookAuthor.ifBlank { document.author }
+        val chapterTitle = document.chapters.getOrNull(safeCh)?.title.orEmpty()
+            .ifBlank { "Chapter ${safeCh + 1}" }
+
         _state.value = _state.value.copy(
             isActive = true,
             isPlaying = true,
+            bookId = bookId,
+            bookTitle = resolvedTitle,
+            bookAuthor = resolvedAuthor,
+            chapterTitle = chapterTitle,
+            coverPath = coverPath,
             chapterIndex = safeCh,
+            bufferedAheadCount = 0,
             statusError = null
         )
+        syncCursorPreview()
+        ImmersionAudioService.start(context)
         launchPlaybackLoop()
     }
 
@@ -237,26 +341,56 @@ class ImmersionAudioController(
         val st = _state.value
         if (!st.isActive) return
         pausedByLookup = false
+        pausedByAudioFocus = false
         if (st.isPlaying) {
-            pauseInternal()
+            pauseInternal(abandonFocus = true)
         } else {
             _state.value = st.copy(isPlaying = true, statusError = null)
+            ImmersionAudioService.start(context)
             launchPlaybackLoop()
+        }
+    }
+
+    /**
+     * Resumes playback cleanly when triggered from lock-screen MediaSession or Bluetooth earbuds.
+     */
+    fun resumeFromExternal() {
+        val st = _state.value
+        if (!st.isActive || st.isPlaying) return
+        pausedByLookup = false
+        pausedByAudioFocus = false
+        _state.value = st.copy(isPlaying = true, statusError = null)
+        ImmersionAudioService.start(context)
+        launchPlaybackLoop()
+    }
+
+    /**
+     * Pauses playback cleanly due to headphone disconnect (ACTION_AUDIO_BECOMING_NOISY) or
+     * explicit lock-screen / MediaSession pause button.
+     */
+    fun pauseFromSystemEvent(reason: String) {
+        if (!_state.value.isActive) return
+        android.util.Log.i("BookPhoneKokoro", "Pausing playback: $reason")
+        pausedByLookup = false
+        pausedByAudioFocus = false
+        if (_state.value.isPlaying) {
+            pauseInternal(abandonFocus = true)
         }
     }
 
     fun pauseForLookup() {
         if (_state.value.isActive && _state.value.isPlaying) {
             pausedByLookup = true
-            pauseInternal()
+            pauseInternal(abandonFocus = false)
         }
     }
 
     fun resumeAfterLookup() {
         if (pausedByLookup && _state.value.isActive && !_state.value.isPlaying) {
             pausedByLookup = false
-            // Stay on the exact same segmentCursor so the interrupted sentence replays cleanly from its start!
+            // Stay on the exact same segmentCursor so the interrupted sentence replays cleanly from its start
             _state.value = _state.value.copy(isPlaying = true)
+            ImmersionAudioService.start(context)
             launchPlaybackLoop()
         }
     }
@@ -269,19 +403,26 @@ class ImmersionAudioController(
         if (segmentCursor + 1 < chapterSegments.size) {
             segmentCursor++
         } else {
-            val nextCh = _state.value.chapterIndex + 1
-            if (nextCh < doc.chapters.size) {
-                chapterSegments = buildChapterSegments(
+            var nextCh = _state.value.chapterIndex + 1
+            while (nextCh < doc.chapters.size) {
+                val built = buildChapterSegments(
                     doc,
                     nextCh,
                     _state.value.multiVoiceCasting,
                     knownCharacterNames
                 )
-                segmentCursor = 0
-                _state.value = _state.value.copy(chapterIndex = nextCh)
+                if (built.isNotEmpty()) {
+                    chapterSegments = built
+                    segmentCursor = 0
+                    val title = doc.chapters.getOrNull(nextCh)?.title.orEmpty().ifBlank { "Chapter ${nextCh + 1}" }
+                    _state.value = _state.value.copy(chapterIndex = nextCh, chapterTitle = title)
+                    break
+                }
+                nextCh++
             }
         }
         syncCursorPreview()
+        persistCurrentCursorAsync()
         if (wasPlaying) {
             _state.value = _state.value.copy(isPlaying = true)
             launchPlaybackLoop()
@@ -296,19 +437,26 @@ class ImmersionAudioController(
         if (segmentCursor > 0) {
             segmentCursor--
         } else {
-            val prevCh = _state.value.chapterIndex - 1
-            if (prevCh >= 0) {
-                chapterSegments = buildChapterSegments(
+            var prevCh = _state.value.chapterIndex - 1
+            while (prevCh >= 0) {
+                val built = buildChapterSegments(
                     doc,
                     prevCh,
                     _state.value.multiVoiceCasting,
                     knownCharacterNames
                 )
-                segmentCursor = (chapterSegments.size - 1).coerceAtLeast(0)
-                _state.value = _state.value.copy(chapterIndex = prevCh)
+                if (built.isNotEmpty()) {
+                    chapterSegments = built
+                    segmentCursor = (built.size - 1).coerceAtLeast(0)
+                    val title = doc.chapters.getOrNull(prevCh)?.title.orEmpty().ifBlank { "Chapter ${prevCh + 1}" }
+                    _state.value = _state.value.copy(chapterIndex = prevCh, chapterTitle = title)
+                    break
+                }
+                prevCh--
             }
         }
         syncCursorPreview()
+        persistCurrentCursorAsync()
         if (wasPlaying) {
             _state.value = _state.value.copy(isPlaying = true)
             launchPlaybackLoop()
@@ -422,7 +570,10 @@ class ImmersionAudioController(
 
     fun stop() {
         pausedByLookup = false
+        pausedByAudioFocus = false
+        persistCurrentCursorAsync()
         stopCurrentPlaybackJobs()
+        abandonAudioFocus()
         _state.value = _state.value.copy(
             isActive = false,
             isPlaying = false,
@@ -434,7 +585,8 @@ class ImmersionAudioController(
             isVocabSlowed = false,
             vocabSlowWordCount = 0,
             isDialogueTurn = false,
-            activeSpeakerName = ""
+            activeSpeakerName = "",
+            bufferedAheadCount = 0
         )
     }
 
@@ -452,9 +604,15 @@ class ImmersionAudioController(
         androidTtsReady.set(false)
     }
 
-    private fun pauseInternal() {
+    private fun pauseInternal(abandonFocus: Boolean) {
+        persistCurrentCursorAsync()
         stopCurrentPlaybackJobs()
-        _state.value = _state.value.copy(isPlaying = false, isSynthesizing = false)
+        if (abandonFocus) abandonAudioFocus()
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            isSynthesizing = false,
+            bufferedAheadCount = 0
+        )
     }
 
     private fun stopCurrentPlaybackJobs() {
@@ -475,10 +633,38 @@ class ImmersionAudioController(
         }
     }
 
+    private fun requestAudioFocus(): Boolean {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+        audioFocusRequest = req
+        currentTrackVolume = 1.0f
+        val result = runCatching { audioManager.requestAudioFocus(req) }
+            .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        return result != AudioManager.AUDIOFOCUS_REQUEST_FAILED
+    }
+
+    private fun abandonAudioFocus() {
+        val req = audioFocusRequest ?: return
+        audioFocusRequest = null
+        runCatching { audioManager.abandonAudioFocusRequest(req) }
+    }
+
     private fun syncCursorPreview() {
         val seg = chapterSegments.getOrNull(segmentCursor) ?: return
+        val doc = currentDoc
+        val chTitle = doc?.chapters?.getOrNull(seg.chapterIndex)?.title.orEmpty()
+            .ifBlank { "Chapter ${seg.chapterIndex + 1}" }
         _state.value = _state.value.copy(
             chapterIndex = seg.chapterIndex,
+            chapterTitle = chTitle,
             blockIndex = seg.blockIndex,
             wordStartInBlock = seg.startInBlock,
             wordEndInBlock = seg.endInBlock,
@@ -488,176 +674,612 @@ class ImmersionAudioController(
         )
     }
 
+    private fun persistCurrentCursorAsync() {
+        val doc = currentDoc ?: return
+        val seg = chapterSegments.getOrNull(segmentCursor) ?: return
+        persistReadingProgressAsync(doc, seg, finishedBook = false)
+    }
+
+    private fun persistReadingProgressAsync(
+        doc: BookDocument,
+        seg: SentenceSegment,
+        finishedBook: Boolean = false
+    ) {
+        val bId = currentBookId
+        if (bId <= 0L) return
+        val chapter = doc.chapters.getOrNull(seg.chapterIndex) ?: return
+        val charOffsetInChapter = computeBlockCharOffset(chapter, seg.blockIndex) + seg.startInBlock
+        val charsBefore = doc.chapters.take(seg.chapterIndex).sumOf { it.estimatedCharCount }
+        val progress = if (finishedBook) {
+            1f
+        } else {
+            ((charsBefore + charOffsetInChapter).toFloat() / doc.totalEstimatedChars.toFloat()).coerceIn(0f, 1f)
+        }
+        val status = when {
+            finishedBook || progress >= 0.98f -> ReadingStatus.FINISHED
+            else -> ReadingStatus.READING
+        }
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                bookDao.updateReadingProgress(
+                    bookId = bId,
+                    progress = progress,
+                    chapterIndex = seg.chapterIndex,
+                    pageIndex = 0,
+                    charOffset = charOffsetInChapter,
+                    totalChapters = doc.chapters.size,
+                    totalPages = 0,
+                    lastReadAt = System.currentTimeMillis(),
+                    status = status
+                )
+            }
+        }
+    }
+
+    private fun computeBlockCharOffset(
+        chapter: com.bookphone.app.data.parser.BookChapter,
+        targetBlockIndex: Int
+    ): Int {
+        var acc = 0
+        val limit = targetBlockIndex.coerceIn(0, chapter.blocks.size)
+        for (i in 0 until limit) {
+            acc += when (val block = chapter.blocks[i]) {
+                is DocBlock.Heading -> block.text.length + 2
+                is DocBlock.Paragraph -> block.text.length + 1
+                is DocBlock.Quote -> block.text.length + (block.attribution?.length ?: 0) + 2
+                is DocBlock.Poem -> block.lines.sumOf { it.length + 1 }
+                is DocBlock.Image -> 200
+                is DocBlock.Divider -> 20
+            }
+        }
+        return acc
+    }
+
     private fun launchPlaybackLoop() {
         stopCurrentPlaybackJobs()
+        if (!requestAudioFocus()) {
+            _state.value = _state.value.copy(
+                isPlaying = false,
+                isSynthesizing = false,
+                statusError = "Another app currently holds audio focus."
+            )
+            return
+        }
         playbackJob = appScope.launch(Dispatchers.Default) {
-            var prefetchedKey: Triple<Int, Int, Int>? = null
-            var prefetchedDeferred: Deferred<GeneratedAudio?>? = null
             try {
-                var consecutiveFailures = 0
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val doc = currentDoc ?: break
-                    if (segmentCursor >= chapterSegments.size) {
-                        prefetchedDeferred?.cancel()
-                        prefetchedDeferred = null
-                        prefetchedKey = null
-                        val nextCh = _state.value.chapterIndex + 1
-                        if (nextCh < doc.chapters.size) {
-                            chapterSegments = buildChapterSegments(
-                                doc,
-                                nextCh,
-                                _state.value.multiVoiceCasting,
-                                knownCharacterNames
-                            )
-                            segmentCursor = 0
-                            _state.value = _state.value.copy(chapterIndex = nextCh)
-                            if (chapterSegments.isEmpty()) continue
-                        } else {
-                            // Reached end of book cleanly
-                            _state.value = _state.value.copy(
-                                isPlaying = false,
-                                isSynthesizing = false,
-                                sentencePreview = "Finished book narration"
-                            )
-                            break
-                        }
+                val doc = currentDoc ?: return@launch
+                val useKokoro = shouldUseKokoro(_state.value.engineMode, doc.language)
+                if (useKokoro) {
+                    val ranKokoro = runGaplessKokoroStream(doc)
+                    if (!ranKokoro) {
+                        coroutineContext.ensureActive()
+                        runAndroidTtsLoop(doc)
                     }
-
-                    val seg = chapterSegments[segmentCursor]
-                    val memMap = currentWordMemoryProvider()
-                    val st = _state.value
-                    val pacing = computeVocabAwarePacing(
-                        sentence = seg.text,
-                        baseSpeed = st.baseSpeed,
-                        enabled = st.vocabAwarePacing && doc.language.equals("en", true),
-                        wordMemoryMap = memMap
-                    )
-
-                    val useKokoro = shouldUseKokoro(st.engineMode, doc.language)
-                    val resolvedVoice = if (useKokoro && st.multiVoiceCasting && seg.isDialogue) {
-                        DialogueVoiceCaster.resolveVoice(
-                            speakerKey = seg.speakerKey,
-                            speakerDisplayName = seg.speakerDisplayName,
-                            narratorVoice = st.kokoroVoice,
-                            savedCast = savedCastMap
-                        )
-                    } else {
-                        st.kokoroVoice
-                    }
-                    val isDialogueNow = st.multiVoiceCasting && seg.isDialogue
-                    val engineLabel = if (useKokoro) {
-                        "Kokoro · ${resolvedVoice.shortTag}"
-                    } else {
-                        if (doc.language.equals("ru", true)) "System TTS (RU)" else "System TTS (${resolvedVoice.accent})"
-                    }
-
-                    _state.value = _state.value.copy(
-                        chapterIndex = seg.chapterIndex,
-                        blockIndex = seg.blockIndex,
-                        wordStartInBlock = seg.startInBlock,
-                        wordEndInBlock = seg.endInBlock,
-                        sentencePreview = seg.text.take(110),
-                        effectiveSpeed = pacing.effectiveSpeed,
-                        isVocabSlowed = pacing.isSlowed,
-                        vocabSlowWordCount = pacing.learningWordCount,
-                        activeEngineLabel = engineLabel,
-                        isDialogueTurn = isDialogueNow,
-                        activeSpeakerName = if (isDialogueNow) seg.speakerDisplayName else "",
-                        statusError = null
-                    )
-
-                    val currentKey = Triple(seg.chapterIndex, segmentCursor, resolvedVoice.sid)
-                    val preAudioDeferred = if (useKokoro && prefetchedKey == currentKey) {
-                        prefetchedDeferred
-                    } else {
-                        prefetchedDeferred?.cancel()
-                        null
-                    }
-                    prefetchedDeferred = null
-                    prefetchedKey = null
-
-                    val spokeOk = if (useKokoro) {
-                        val nextCursor = segmentCursor + 1
-                        val nextSeg = chapterSegments.getOrNull(nextCursor)
-                        speakWithKokoro(
-                            seg = seg,
-                            sid = resolvedVoice.sid,
-                            speed = pacing.effectiveSpeed,
-                            prefetchedAudio = preAudioDeferred,
-                            onPlaybackStarted = { ttsInstance ->
-                                if (nextSeg != null) {
-                                    val nextNorm = normalizeTextForKokoro(nextSeg.text)
-                                    if (nextNorm.isNotBlank()) {
-                                        val stNow = _state.value
-                                        val nextPacing = computeVocabAwarePacing(
-                                            sentence = nextSeg.text,
-                                            baseSpeed = stNow.baseSpeed,
-                                            enabled = stNow.vocabAwarePacing && doc.language.equals("en", true),
-                                            wordMemoryMap = currentWordMemoryProvider()
-                                        )
-                                        val nextVoice = if (stNow.multiVoiceCasting && nextSeg.isDialogue) {
-                                            DialogueVoiceCaster.resolveVoice(
-                                                speakerKey = nextSeg.speakerKey,
-                                                speakerDisplayName = nextSeg.speakerDisplayName,
-                                                narratorVoice = stNow.kokoroVoice,
-                                                savedCast = savedCastMap
-                                            )
-                                        } else {
-                                            stNow.kokoroVoice
-                                        }
-                                        val nextSid = nextVoice.sid
-                                        prefetchedKey = Triple(nextSeg.chapterIndex, nextCursor, nextSid)
-                                        prefetchedDeferred = appScope.async(Dispatchers.Default) {
-                                            runCatching {
-                                                synchronized(ttsLock) {
-                                                    ttsInstance.generate(
-                                                        text = nextNorm,
-                                                        sid = nextSid,
-                                                        speed = nextPacing.effectiveSpeed
-                                                    )
-                                                }
-                                            }.getOrNull()
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    } else {
-                        speakWithAndroidTts(seg, doc.language, resolvedVoice.accent, pacing.effectiveSpeed)
-                    }
-
-                    coroutineContext.ensureActive()
-                    if (!spokeOk) {
-                        consecutiveFailures++
-                        if (consecutiveFailures >= 2) {
-                            _state.value = _state.value.copy(
-                                isPlaying = false,
-                                isSynthesizing = false,
-                                statusError = if (useKokoro) {
-                                    "Kokoro produced no audio for this text. Try re-downloading the voice pack or switch to System TTS."
-                                } else {
-                                    "System TTS failed to speak. Check Android TTS language data or switch to Kokoro-82M."
-                                }
-                            )
-                            break
-                        }
-                    } else {
-                        consecutiveFailures = 0
-                    }
-                    segmentCursor++
+                } else {
+                    runAndroidTtsLoop(doc)
                 }
             } catch (_: CancellationException) {
-                // Cleanly paused/stopped
+                // Cleanly paused, skipped, or stopped
             } catch (t: Throwable) {
                 _state.value = _state.value.copy(
                     isPlaying = false,
                     isSynthesizing = false,
+                    bufferedAheadCount = 0,
                     statusError = t.localizedMessage ?: t.message ?: "Audio playback error"
                 )
-            } finally {
-                prefetchedDeferred?.cancel()
+                abandonAudioFocus()
             }
+        }
+    }
+
+    /**
+     * Gapless 24 kHz Kokoro-82M streaming engine:
+     *  - Producer coroutine stays up to 3 sentences ahead (including seamless cross-chapter lookahead),
+     *    synthesizing + trimming near-zero padding with cosine anti-click edges + computing natural
+     *    literary breath silence.
+     *  - Consumer opens ONE single persistent AudioTrack (MODE_STREAM) for the entire playback
+     *    session and streams trimmed speech + natural breath continuously with zero HAL reopen gaps.
+     *  - Frame-locked karaoke tracker reads AudioTrack.playbackHeadPosition every 30 ms to keep word
+     *    highlighting, segmentCursor, chapter auto-advance, and Room reading progress 100% locked
+     *    to the exact audible word leaving the speaker.
+     */
+    private suspend fun runGaplessKokoroStream(doc: BookDocument): Boolean {
+        val tts = ensureKokoroInstance() ?: return false
+        val chapterCache = HashMap<Int, List<SentenceSegment>>()
+        val startCh = _state.value.chapterIndex.coerceIn(0, (doc.chapters.size - 1).coerceAtLeast(0))
+        chapterCache[startCh] = chapterSegments
+
+        fun getCachedSegments(chIdx: Int): List<SentenceSegment> {
+            return chapterCache.getOrPut(chIdx) {
+                buildChapterSegments(
+                    document = doc,
+                    chapterIndex = chIdx,
+                    multiVoiceCasting = _state.value.multiVoiceCasting,
+                    knownCharacterNames = knownCharacterNames
+                )
+            }
+        }
+
+        fun findNextCursor(chIdx: Int, segIdx: Int): Pair<Int, Int>? {
+            var ch = chIdx
+            var idx = segIdx + 1
+            while (ch < doc.chapters.size) {
+                val list = getCachedSegments(ch)
+                if (idx < list.size) return ch to idx
+                ch++
+                idx = 0
+            }
+            return null
+        }
+
+        coroutineScope {
+            val preparedChannel = Channel<PreparedKokoroItem>(capacity = 3)
+            val bufferedCounter = AtomicInteger(0)
+
+            // Producer: stays up to 3 sentences ahead, even across chapter boundaries
+            val producerJob = launch(Dispatchers.Default) {
+                try {
+                    var prodCh = startCh
+                    var prodIdx = segmentCursor
+                    while (isActive && prodCh < doc.chapters.size) {
+                        val segs = getCachedSegments(prodCh)
+                        if (prodIdx >= segs.size) {
+                            prodCh++
+                            prodIdx = 0
+                            continue
+                        }
+                        val seg = segs[prodIdx]
+                        val curIdx = prodIdx
+                        val nextPos = findNextCursor(prodCh, curIdx)
+                        val nextSeg = nextPos?.let { (nCh, nIdx) -> getCachedSegments(nCh).getOrNull(nIdx) }
+
+                        if (nextPos != null) {
+                            prodCh = nextPos.first
+                            prodIdx = nextPos.second
+                        } else {
+                            prodCh = doc.chapters.size
+                        }
+
+                        val normText = normalizeTextForKokoro(seg.text)
+                        if (normText.isBlank()) continue
+
+                        val stNow = _state.value
+                        val pacing = computeVocabAwarePacing(
+                            sentence = seg.text,
+                            baseSpeed = stNow.baseSpeed,
+                            enabled = stNow.vocabAwarePacing && doc.language.equals("en", true),
+                            wordMemoryMap = currentWordMemoryProvider()
+                        )
+                        val resolvedVoice = if (stNow.multiVoiceCasting && seg.isDialogue) {
+                            DialogueVoiceCaster.resolveVoice(
+                                speakerKey = seg.speakerKey,
+                                speakerDisplayName = seg.speakerDisplayName,
+                                narratorVoice = stNow.kokoroVoice,
+                                savedCast = savedCastMap
+                            )
+                        } else {
+                            stNow.kokoroVoice
+                        }
+                        val isDialogueNow = stNow.multiVoiceCasting && seg.isDialogue
+                        val engineLabel = "Kokoro · ${resolvedVoice.shortTag}"
+                        val chapterTitle = doc.chapters.getOrNull(seg.chapterIndex)?.title.orEmpty()
+                            .ifBlank { "Chapter ${seg.chapterIndex + 1}" }
+
+                        val synthStart = System.currentTimeMillis()
+                        val audio = runCatching {
+                            synchronized(ttsLock) {
+                                tts.generate(
+                                    text = normText,
+                                    sid = resolvedVoice.sid,
+                                    speed = pacing.effectiveSpeed
+                                )
+                            }
+                        }.getOrNull()
+                        val synthElapsed = System.currentTimeMillis() - synthStart
+                        coroutineContext.ensureActive()
+
+                        if (audio == null || audio.samples.isEmpty()) {
+                            preparedChannel.send(
+                                PreparedKokoroItem(
+                                    chapterIndex = seg.chapterIndex,
+                                    segmentIndex = curIdx,
+                                    chapterTitle = chapterTitle,
+                                    seg = seg,
+                                    pcm16 = ShortArray(0),
+                                    breathPcm = ShortArray(0),
+                                    sampleRate = 24000,
+                                    wordTimings = emptyList(),
+                                    pacing = pacing,
+                                    engineLabel = engineLabel,
+                                    isDialogueTurn = isDialogueNow,
+                                    activeSpeakerName = if (isDialogueNow) seg.speakerDisplayName else "",
+                                    isFailure = true
+                                )
+                            )
+                            continue
+                        }
+
+                        val sr = audio.sampleRate.coerceAtLeast(8000)
+                        val trimmed = AudioStreamProcessor.trimSilenceAndConvertToPcm16(
+                            samples = audio.samples,
+                            sampleRate = sr
+                        )
+                        if (trimmed.pcm16.isEmpty()) continue
+
+                        val breathMs = AudioStreamProcessor.computeNaturalBreathMs(seg, nextSeg)
+                        val breathPcm = AudioStreamProcessor.silencePcm(sr, breathMs)
+                        val wordTimings = computeWeightedWordTimeline(seg)
+                        val aheadNow = bufferedCounter.incrementAndGet()
+
+                        android.util.Log.i(
+                            "BookPhoneKokoro",
+                            "Gapless synth ch=${seg.chapterIndex} seg=$curIdx sid=${resolvedVoice.sid} " +
+                                "rawMs=${trimmed.rawDurationMs} trimmedMs=${trimmed.trimmedDurationMs} " +
+                                "(saved=${trimmed.totalTrimmedMs}ms) breathMs=$breathMs synthMs=$synthElapsed bufferedAhead=$aheadNow"
+                        )
+
+                        preparedChannel.send(
+                            PreparedKokoroItem(
+                                chapterIndex = seg.chapterIndex,
+                                segmentIndex = curIdx,
+                                chapterTitle = chapterTitle,
+                                seg = seg,
+                                pcm16 = trimmed.pcm16,
+                                breathPcm = breathPcm,
+                                sampleRate = sr,
+                                wordTimings = wordTimings,
+                                pacing = pacing,
+                                engineLabel = engineLabel,
+                                isDialogueTurn = isDialogueNow,
+                                activeSpeakerName = if (isDialogueNow) seg.speakerDisplayName else ""
+                            )
+                        )
+                    }
+                } finally {
+                    preparedChannel.close()
+                }
+            }
+
+            // Show subtle synthesizing spinner only while waiting for the very first segment
+            _state.value = _state.value.copy(isSynthesizing = true)
+
+            var track: AudioTrack? = null
+            var trackSampleRate = 0
+            var karaokeJob: Job? = null
+            val windowsLock = Any()
+            val queuedWindows = ArrayDeque<QueuedPlaybackWindow>()
+            var totalFramesWritten = 0L
+            var nextWindowId = 1L
+            val finishedWritingAll = AtomicBoolean(false)
+            var lastWrittenSegment: SentenceSegment? = null
+
+            fun openPersistentTrack(sampleRate: Int): AudioTrack {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+                // ~500 ms ring buffer (at 24 kHz PCM16: 24,000 bytes = 12,000 frames) prevents screen-off underruns
+                val bufferBytes = maxOf(minBuf * 3, sampleRate)
+                val built = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                runCatching { built.setVolume(currentTrackVolume) }
+                activeAudioTrack = built
+                built.play()
+                android.util.Log.i(
+                    "BookPhoneKokoro",
+                    "Opened SINGLE persistent AudioTrack @ ${sampleRate}Hz (bufferBytes=$bufferBytes, minBuf=$minBuf)"
+                )
+                return built
+            }
+
+            fun startFrameLockedKaraokeTracker(activeTrack: AudioTrack): Job {
+                return launch(Dispatchers.Default) {
+                    var lastWinId = -1L
+                    var lastWordStart = -1
+                    var lastWordEnd = -1
+                    var segmentsSinceSave = 0
+                    while (isActive && activeAudioTrack === activeTrack) {
+                        val head = runCatching {
+                            activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        }.getOrDefault(0L)
+
+                        val activeWin = synchronized(windowsLock) {
+                            while (queuedWindows.size > 1 && head >= queuedWindows.first().totalEndFrame) {
+                                queuedWindows.removeFirst()
+                            }
+                            queuedWindows.firstOrNull { head in it.startFrame until it.totalEndFrame }
+                                ?: queuedWindows.lastOrNull { it.startFrame <= head }
+                                ?: queuedWindows.firstOrNull()
+                        }
+
+                        if (activeWin != null) {
+                            val item = activeWin.item
+                            val seg = item.seg
+                            val speechLen = (activeWin.speechEndFrame - activeWin.startFrame).coerceAtLeast(1L)
+                            val frac = ((head - activeWin.startFrame).toFloat() / speechLen.toFloat()).coerceIn(0f, 0.999f)
+                            val span = item.wordTimings.lastOrNull { it.first <= frac }?.second
+                            val wStart = if (span != null) seg.startInBlock + span.first else seg.startInBlock
+                            val wEnd = if (span != null) seg.startInBlock + span.last + 1 else seg.endInBlock
+
+                            if (activeWin.windowId != lastWinId) {
+                                lastWinId = activeWin.windowId
+                                lastWordStart = wStart
+                                lastWordEnd = wEnd
+
+                                val chapterChanged = seg.chapterIndex != _state.value.chapterIndex
+                                if (chapterChanged) {
+                                    chapterSegments = getCachedSegments(seg.chapterIndex)
+                                }
+                                segmentCursor = item.segmentIndex
+
+                                _state.value = _state.value.copy(
+                                    isSynthesizing = false,
+                                    chapterIndex = seg.chapterIndex,
+                                    chapterTitle = item.chapterTitle,
+                                    blockIndex = seg.blockIndex,
+                                    wordStartInBlock = wStart,
+                                    wordEndInBlock = wEnd,
+                                    sentencePreview = seg.text.take(110),
+                                    effectiveSpeed = item.pacing.effectiveSpeed,
+                                    isVocabSlowed = item.pacing.isSlowed,
+                                    vocabSlowWordCount = item.pacing.learningWordCount,
+                                    activeEngineLabel = item.engineLabel,
+                                    isDialogueTurn = item.isDialogueTurn,
+                                    activeSpeakerName = item.activeSpeakerName,
+                                    bufferedAheadCount = bufferedCounter.get().coerceAtLeast(0),
+                                    statusError = null
+                                )
+
+                                segmentsSinceSave++
+                                if (chapterChanged || segmentsSinceSave >= 4) {
+                                    segmentsSinceSave = 0
+                                    persistReadingProgressAsync(doc, seg, finishedBook = false)
+                                }
+                            } else if (wStart != lastWordStart || wEnd != lastWordEnd) {
+                                lastWordStart = wStart
+                                lastWordEnd = wEnd
+                                _state.value = _state.value.copy(
+                                    wordStartInBlock = wStart,
+                                    wordEndInBlock = wEnd,
+                                    bufferedAheadCount = bufferedCounter.get().coerceAtLeast(0)
+                                )
+                            }
+                        }
+
+                        if (finishedWritingAll.get() && head >= totalFramesWritten) break
+                        delay(30L)
+                    }
+                }
+            }
+
+            suspend fun writePcmChunks(activeTrack: AudioTrack, data: ShortArray) {
+                var offset = 0
+                val chunkSize = 2048
+                while (offset < data.size) {
+                    coroutineContext.ensureActive()
+                    val toWrite = minOf(chunkSize, data.size - offset)
+                    val written = activeTrack.write(data, offset, toWrite)
+                    if (written <= 0) break
+                    offset += written
+                }
+            }
+
+            var consecutiveFailures = 0
+            var abortedByError = false
+            try {
+                for (item in preparedChannel) {
+                    coroutineContext.ensureActive()
+                    if (item.isFailure) {
+                        consecutiveFailures++
+                        if (consecutiveFailures >= 2) {
+                            abortedByError = true
+                            _state.value = _state.value.copy(
+                                isPlaying = false,
+                                isSynthesizing = false,
+                                bufferedAheadCount = 0,
+                                statusError = "Kokoro produced no audio for this text. Try re-downloading the voice pack or switch to System TTS."
+                            )
+                            break
+                        }
+                        continue
+                    }
+                    consecutiveFailures = 0
+                    val remAhead = bufferedCounter.decrementAndGet().coerceAtLeast(0)
+
+                    // Open our single persistent AudioTrack on the first valid item
+                    val activeTrack = track ?: openPersistentTrack(item.sampleRate).also { opened ->
+                        trackSampleRate = item.sampleRate
+                        track = opened
+                        karaokeJob = startFrameLockedKaraokeTracker(opened)
+                        _state.value = _state.value.copy(isSynthesizing = false, bufferedAheadCount = remAhead)
+                    }
+                    val startFrame = totalFramesWritten
+                    val speechEndFrame = startFrame + item.pcm16.size
+                    val totalEndFrame = speechEndFrame + item.breathPcm.size
+                    val win = QueuedPlaybackWindow(
+                        windowId = nextWindowId++,
+                        startFrame = startFrame,
+                        speechEndFrame = speechEndFrame,
+                        totalEndFrame = totalEndFrame,
+                        item = item
+                    )
+                    synchronized(windowsLock) {
+                        queuedWindows.addLast(win)
+                    }
+
+                    // Stream trimmed speech + exact natural literary breath seamlessly into ONE continuous track
+                    writePcmChunks(activeTrack, item.pcm16)
+                    if (item.breathPcm.isNotEmpty()) {
+                        writePcmChunks(activeTrack, item.breathPcm)
+                    }
+                    totalFramesWritten = totalEndFrame
+                    lastWrittenSegment = item.seg
+                }
+
+                // Smoothly drain the final sentence at the end of the book without clipping its last word
+                val finalTrack = track
+                if (!abortedByError && finalTrack != null) {
+                    finishedWritingAll.set(true)
+                    val startHead = runCatching {
+                        finalTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    }.getOrDefault(totalFramesWritten)
+                    val remainingFrames = (totalFramesWritten - startHead).coerceAtLeast(0L)
+                    val maxWaitMs = ((remainingFrames * 1000L) / trackSampleRate.coerceAtLeast(8000)) + 250L
+                    val deadline = System.currentTimeMillis() + maxWaitMs.coerceAtMost(4000L)
+                    while (System.currentTimeMillis() < deadline) {
+                        coroutineContext.ensureActive()
+                        val head = runCatching {
+                            finalTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        }.getOrDefault(totalFramesWritten)
+                        if (head >= totalFramesWritten) break
+                        delay(35L)
+                    }
+                    lastWrittenSegment?.let { persistReadingProgressAsync(doc, it, finishedBook = true) }
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isSynthesizing = false,
+                        bufferedAheadCount = 0,
+                        sentencePreview = "Finished book narration"
+                    )
+                    abandonAudioFocus()
+                } else if (!abortedByError && track == null) {
+                    // Empty remaining text in book
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isSynthesizing = false,
+                        bufferedAheadCount = 0,
+                        sentencePreview = "Finished book narration"
+                    )
+                    abandonAudioFocus()
+                }
+            } finally {
+                producerJob.cancel()
+                karaokeJob?.cancel()
+                val t = track
+                if (t != null) {
+                    if (activeAudioTrack === t) activeAudioTrack = null
+                    runCatching {
+                        if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.pause()
+                        t.flush()
+                        t.stop()
+                        t.release()
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private suspend fun runAndroidTtsLoop(doc: BookDocument) {
+        var consecutiveFailures = 0
+        var segmentsSinceSave = 0
+        while (true) {
+            coroutineContext.ensureActive()
+            if (segmentCursor >= chapterSegments.size) {
+                val nextCh = _state.value.chapterIndex + 1
+                if (nextCh < doc.chapters.size) {
+                    chapterSegments = buildChapterSegments(
+                        doc,
+                        nextCh,
+                        _state.value.multiVoiceCasting,
+                        knownCharacterNames
+                    )
+                    segmentCursor = 0
+                    val title = doc.chapters.getOrNull(nextCh)?.title.orEmpty().ifBlank { "Chapter ${nextCh + 1}" }
+                    _state.value = _state.value.copy(chapterIndex = nextCh, chapterTitle = title)
+                    if (chapterSegments.isEmpty()) continue
+                } else {
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isSynthesizing = false,
+                        sentencePreview = "Finished book narration"
+                    )
+                    abandonAudioFocus()
+                    break
+                }
+            }
+
+            val seg = chapterSegments[segmentCursor]
+            val st = _state.value
+            val pacing = computeVocabAwarePacing(
+                sentence = seg.text,
+                baseSpeed = st.baseSpeed,
+                enabled = st.vocabAwarePacing && doc.language.equals("en", true),
+                wordMemoryMap = currentWordMemoryProvider()
+            )
+            val resolvedVoice = if (st.multiVoiceCasting && seg.isDialogue) {
+                DialogueVoiceCaster.resolveVoice(
+                    speakerKey = seg.speakerKey,
+                    speakerDisplayName = seg.speakerDisplayName,
+                    narratorVoice = st.kokoroVoice,
+                    savedCast = savedCastMap
+                )
+            } else {
+                st.kokoroVoice
+            }
+            val isDialogueNow = st.multiVoiceCasting && seg.isDialogue
+            val engineLabel = if (doc.language.equals("ru", true)) {
+                "System TTS (RU)"
+            } else {
+                "System TTS (${resolvedVoice.accent})"
+            }
+            val chTitle = doc.chapters.getOrNull(seg.chapterIndex)?.title.orEmpty()
+                .ifBlank { "Chapter ${seg.chapterIndex + 1}" }
+
+            _state.value = _state.value.copy(
+                chapterIndex = seg.chapterIndex,
+                chapterTitle = chTitle,
+                blockIndex = seg.blockIndex,
+                wordStartInBlock = seg.startInBlock,
+                wordEndInBlock = seg.endInBlock,
+                sentencePreview = seg.text.take(110),
+                effectiveSpeed = pacing.effectiveSpeed,
+                isVocabSlowed = pacing.isSlowed,
+                vocabSlowWordCount = pacing.learningWordCount,
+                activeEngineLabel = engineLabel,
+                isDialogueTurn = isDialogueNow,
+                activeSpeakerName = if (isDialogueNow) seg.speakerDisplayName else "",
+                statusError = null
+            )
+
+            val spokeOk = speakWithAndroidTts(seg, doc.language, resolvedVoice.accent, pacing.effectiveSpeed)
+            coroutineContext.ensureActive()
+            if (!spokeOk) {
+                consecutiveFailures++
+                if (consecutiveFailures >= 2) {
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isSynthesizing = false,
+                        statusError = "System TTS failed to speak. Check Android TTS language data or switch to Kokoro-82M."
+                    )
+                    abandonAudioFocus()
+                    break
+                }
+            } else {
+                consecutiveFailures = 0
+                segmentsSinceSave++
+                if (segmentsSinceSave >= 4) {
+                    segmentsSinceSave = 0
+                    persistReadingProgressAsync(doc, seg, finishedBook = false)
+                }
+            }
+            segmentCursor++
         }
     }
 
@@ -674,6 +1296,7 @@ class ImmersionAudioController(
         synchronized(ttsLock) {
             offlineTts?.let { return it }
             val paths = kokoroManager.resolvePaths() ?: return null
+            val threads = AudioStreamProcessor.optimalKokoroThreads(Runtime.getRuntime().availableProcessors())
             val kokoroCfg = OfflineTtsKokoroModelConfig(
                 model = paths.modelPath,
                 voices = paths.voicesPath,
@@ -684,145 +1307,22 @@ class ImmersionAudioController(
             )
             val modelCfg = OfflineTtsModelConfig(
                 kokoro = kokoroCfg,
-                numThreads = 4,
+                numThreads = threads,
                 debug = false,
                 provider = "cpu"
             )
             val cfg = OfflineTtsConfig(
                 model = modelCfg,
                 maxNumSentences = 1,
-                silenceScale = 0.2f
+                silenceScale = 0.05f
             )
             val instance = OfflineTts(assetManager = null, config = cfg)
             android.util.Log.i(
                 "BookPhoneKokoro",
-                "Kokoro OfflineTts ready: sampleRate=${instance.sampleRate()}, speakers=${instance.numSpeakers()}"
+                "Kokoro OfflineTts ready: sampleRate=${instance.sampleRate()}, speakers=${instance.numSpeakers()}, threads=$threads, silenceScale=0.05"
             )
             offlineTts = instance
             return instance
-        }
-    }
-
-    private suspend fun speakWithKokoro(
-        seg: SentenceSegment,
-        sid: Int,
-        speed: Float,
-        prefetchedAudio: Deferred<GeneratedAudio?>? = null,
-        onPlaybackStarted: (OfflineTts) -> Unit = {}
-    ): Boolean {
-        val tts = ensureKokoroInstance()
-            ?: run {
-                _state.value = _state.value.copy(isSynthesizing = false)
-                return speakWithAndroidTts(seg, "en", "US", speed)
-            }
-
-        val normalizedText = normalizeTextForKokoro(seg.text)
-        if (normalizedText.isBlank()) {
-            _state.value = _state.value.copy(isSynthesizing = false)
-            return true // Pure symbol/divider line, safely skip without counting as engine failure
-        }
-
-        val readyPrefetch = if (prefetchedAudio != null) {
-            if (!prefetchedAudio.isCompleted) {
-                _state.value = _state.value.copy(isSynthesizing = true)
-            }
-            prefetchedAudio.await()
-        } else {
-            null
-        }
-
-        val audio: GeneratedAudio = readyPrefetch ?: run {
-            _state.value = _state.value.copy(isSynthesizing = true)
-            withContext(Dispatchers.Default) {
-                synchronized(ttsLock) {
-                    tts.generate(text = normalizedText, sid = sid, speed = speed)
-                }
-            }
-        }
-        coroutineContext.ensureActive()
-        _state.value = _state.value.copy(isSynthesizing = false)
-
-        val samples = audio.samples
-        val sampleRate = audio.sampleRate.coerceAtLeast(8000)
-        android.util.Log.i("BookPhoneKokoro", "Generated ${samples.size} samples @ ${sampleRate}Hz (sid=$sid, speed=$speed, prefetched=${readyPrefetch != null})")
-        if (samples.isEmpty()) return false
-
-        // Convert float [-1, 1] PCM to 16-bit signed PCM for widest Android AudioTrack reliability
-        val pcm16 = ShortArray(samples.size) { i ->
-            val v = (samples[i].coerceIn(-1f, 1f) * 32767f).roundToInt()
-            v.toShort()
-        }
-
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(4096)
-
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        activeAudioTrack = track
-        val wordTimings = computeWeightedWordTimeline(seg)
-
-        // Drive live karaoke word highlight synchronized to AudioTrack.playbackHeadPosition!
-        val karaokeJob = appScope.launch(Dispatchers.Default) {
-            val totalSamples = pcm16.size.coerceAtLeast(1)
-            while (activeAudioTrack === track) {
-                val head = runCatching { track.playbackHeadPosition }.getOrDefault(0)
-                val frac = (head.toFloat() / totalSamples.toFloat()).coerceIn(0f, 0.999f)
-                val activeSpan = wordTimings.lastOrNull { it.first <= frac }?.second
-                if (activeSpan != null) {
-                    _state.value = _state.value.copy(
-                        wordStartInBlock = seg.startInBlock + activeSpan.first,
-                        wordEndInBlock = seg.startInBlock + activeSpan.last + 1
-                    )
-                }
-                if (head >= totalSamples) break
-                delay(35L)
-            }
-        }
-
-        try {
-            track.play()
-            // Begin synthesizing the next sentence asynchronously while AudioTrack plays this one!
-            onPlaybackStarted(tts)
-            var offset = 0
-            val chunkSize = 2048
-            while (offset < pcm16.size) {
-                coroutineContext.ensureActive()
-                val toWrite = minOf(chunkSize, pcm16.size - offset)
-                val written = track.write(pcm16, offset, toWrite)
-                if (written <= 0) break
-                offset += written
-            }
-            // Wait gently until AudioTrack finishes draining its buffer
-            val remainingSamples = (pcm16.size - runCatching { track.playbackHeadPosition }.getOrDefault(pcm16.size)).coerceAtLeast(0)
-            val tailMs = ((remainingSamples * 1000L) / sampleRate).coerceIn(0L, 1200L)
-            if (tailMs > 0L) delay(tailMs + 40L)
-            return true
-        } finally {
-            karaokeJob.cancel()
-            if (activeAudioTrack === track) activeAudioTrack = null
-            runCatching {
-                track.stop()
-                track.release()
-            }
         }
     }
 
@@ -852,7 +1352,6 @@ class ImmersionAudioController(
         val ready = ensureAndroidTts()
         val tts = androidTts
         if (!ready || tts == null) {
-            // Silent karaoke fallback timer if running on an emulator without TTS voice data installed
             simulateKaraokeTimingOnly(seg, speed)
             return true
         }
@@ -904,7 +1403,6 @@ class ImmersionAudioController(
             }
         })
 
-        // Fallback karaoke highlighter if the device's OEM TTS engine doesn't fire onRangeStart
         val fallbackTimer = appScope.launch(Dispatchers.Default) {
             delay(380L)
             if (receivedRangeEvents.get()) return@launch
@@ -935,7 +1433,6 @@ class ImmersionAudioController(
         return try {
             val spokeStartMs = System.currentTimeMillis()
             val ok = done.await()
-            // Guard against silent instant failures on OEM TTS engines that fire onDone in <40ms for long sentences
             val elapsedMs = System.currentTimeMillis() - spokeStartMs
             ok && (elapsedMs >= 120L || seg.text.length <= 4)
         } finally {
@@ -968,12 +1465,12 @@ class ImmersionAudioController(
         /**
          * Normalizes typographic book punctuation (em-dashes, smart quotes, ellipses) so
          * sherpa-onnx 2.x Kokoro lexicon tokenization splits hyphenated/em-dashed words cleanly
-         * (e.g. "close—car" -> "close, car") with natural phrasing pauses.
+         * with natural phrasing pauses.
          */
         fun normalizeTextForKokoro(raw: String): String {
             val cleaned = raw
-                .replace('\u2014', ',') // em-dash -> natural pause comma
-                .replace('\u2013', ',') // en-dash -> natural pause comma
+                .replace('\u2014', ',')
+                .replace('\u2013', ',')
                 .replace('\u2018', '\'')
                 .replace('\u2019', '\'')
                 .replace('\u201C', '"')
@@ -1005,7 +1502,6 @@ class ImmersionAudioController(
                 v % 100 == 0 -> "${ones[v / 100]} hundred"
                 else -> "${ones[v / 100]} hundred ${under100(v % 100)}"
             }
-            // Pronounce typical years 1100..2099 naturally ("nineteen eighty four", "twenty twenty six")
             if (n in 1100..1999 && n % 100 != 0) {
                 val hi = n / 100
                 val lo = n % 100

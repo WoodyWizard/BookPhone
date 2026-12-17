@@ -278,7 +278,7 @@ fun ImmersionVoiceSettingsSheet(
                         color = palette.text
                     )
                     Text(
-                        text = "Karaoke word sync · Auto-duck on 1-tap · 100% offline",
+                        text = "Gapless 24 kHz stream · Lock-screen playback · 100% offline",
                         fontSize = 11.5.sp,
                         color = palette.secondaryText
                     )

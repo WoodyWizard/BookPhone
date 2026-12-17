@@ -985,14 +985,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         if (st.isActive) {
             immersionAudio.togglePlayPause()
         } else {
+            val book = _uiState.value.book
             val firstVisibleBlock = _uiState.value.visibleBlockIndices.firstOrNull() ?: 0
             immersionAudio.startFrom(
-                bookId = _uiState.value.book?.id ?: -1L,
+                bookId = book?.id ?: -1L,
                 document = doc,
                 chapterIndex = _uiState.value.currentChapterIndex,
                 startBlockIndex = firstVisibleBlock,
                 wordMemoryProvider = { wordMemoryMap.value },
-                loreEntities = _uiState.value.loreEntities
+                loreEntities = _uiState.value.loreEntities,
+                bookTitle = book?.title.orEmpty(),
+                bookAuthor = book?.authorNormalized.orEmpty(),
+                coverPath = book?.coverPath
             )
             _uiState.value = _uiState.value.copy(showChrome = false)
         }

@@ -21,8 +21,8 @@ android {
         applicationId = "com.bookphone.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "2.3.0"
+        versionCode = 11
+        versionName = "2.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -99,6 +99,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
+    implementation("androidx.media:media:1.7.0")
 
     // Compose UI + Material 3
     implementation("androidx.compose.ui:ui")

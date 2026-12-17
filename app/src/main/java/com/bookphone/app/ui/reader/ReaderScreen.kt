@@ -1,7 +1,13 @@
 package com.bookphone.app.ui.reader
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -119,9 +125,33 @@ fun ReaderScreen(
         viewModel.clearTranslation()
     }
 
-    // Stop active immersion narration cleanly when leaving the reader
+    // Request Android 13+ notification permission gently once so lock-screen media controls appear
+    var askedNotifPermission by remember { mutableStateOf(false) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Playback starts regardless of user choice; foreground service stays alive either way
+    }
+    val startOrToggleAudioWithPermission: () -> Unit = {
+        if (!audioState.isActive &&
+            !askedNotifPermission &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(view.context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifPermission = true
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        viewModel.startOrToggleImmersionAudio()
+    }
+
+    // Stop active immersion narration cleanly when leaving the reader (preserve across screen rotation!)
+    val hostActivity = view.context as? Activity
     DisposableEffect(bookId) {
-        onDispose { viewModel.stopAudioIfLeaving() }
+        onDispose {
+            if (hostActivity?.isChangingConfigurations != true) {
+                viewModel.stopAudioIfLeaving()
+            }
+        }
     }
 
     // Auto-advance chapter when Immersion Audio crosses chapter boundary!
@@ -482,7 +512,7 @@ fun ReaderScreen(
                     }
 
                     if (uiState.document != null) {
-                        IconButton(onClick = viewModel::startOrToggleImmersionAudio) {
+                        IconButton(onClick = startOrToggleAudioWithPermission) {
                             Icon(
                                 imageVector = Icons.Rounded.Headphones,
                                 contentDescription = "Immersion Audio",

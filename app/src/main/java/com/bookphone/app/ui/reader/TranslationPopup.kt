@@ -1,0 +1,728 @@
+package com.bookphone.app.ui.reader
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bookphone.app.data.db.LoreEntity
+import com.bookphone.app.data.translate.ContextualWordMeaning
+import com.bookphone.app.data.translate.MlKitModelState
+import com.bookphone.app.data.translate.TranslationResult
+import com.bookphone.app.ui.theme.LiterataFontFamily
+import com.bookphone.app.ui.theme.ReaderPalette
+
+@Composable
+fun TranslationPopupCard(
+    result: TranslationResult,
+    palette: ReaderPalette,
+    isSavedToVocab: Boolean,
+    lookupCount: Int,
+    contextualMeaning: ContextualWordMeaning?,
+    isContextualLoading: Boolean,
+    contextualError: String?,
+    matchedLore: LoreEntity? = null,
+    originalParagraphText: String? = null,
+    canExpandLeft: Boolean,
+    canExpandRight: Boolean,
+    mlKitModelState: MlKitModelState,
+    onExpandLeft: () -> Unit,
+    onExpandRight: () -> Unit,
+    onSelectPhrasal: (String) -> Unit,
+    onTranslateSentence: () -> Unit,
+    onExplainInContext: () -> Unit,
+    onAnalyzeGrammar: () -> Unit,
+    onHighlightQuote: () -> Unit = {},
+    onJumpToLoreMention: (chapterIndex: Int, charOffset: Int) -> Unit = { _, _ -> },
+    onSaveCard: () -> Unit,
+    onSpeak: (String) -> Unit,
+    onDownloadModel: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    var showOriginalPeek by remember(result.sourceText, originalParagraphText) { mutableStateOf(false) }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .shadow(14.dp, RoundedCornerShape(20.dp)),
+        shape = RoundedCornerShape(20.dp),
+        color = palette.cardBg,
+        border = BorderStroke(1.dp, palette.cardBorder)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            // Top bar: Word + Lemma + IPA + Lookup count badge + TTS + Close
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = result.sourceText,
+                            fontFamily = LiterataFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 18.sp,
+                            color = palette.text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (result.lemma.isNotBlank() && !result.lemma.equals(result.sourceText, ignoreCase = true)) {
+                            Text(
+                                text = "-> ${result.lemma}",
+                                fontSize = 12.sp,
+                                color = palette.accent,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (result.ipa.isNotBlank()) {
+                            Text(
+                                text = result.ipa,
+                                fontSize = 12.5.sp,
+                                color = palette.secondaryText
+                            )
+                        }
+                        if (lookupCount >= 2) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.accent.copy(alpha = 0.14f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "Looked up ${lookupCount}x",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { onSpeak(result.sourceText) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = "Speak",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Primary translation entries
+            if (result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+                Text(
+                    text = result.mlKitTranslation,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.text,
+                    lineHeight = 22.sp
+                )
+            }
+
+            if (result.dictionaryEntries.isNotEmpty()) {
+                if (result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                }
+                result.dictionaryEntries.take(3).forEach { entry ->
+                    Row(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (entry.pos.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 2.dp, end = 7.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = entry.pos,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accent
+                                )
+                            }
+                        }
+                        Text(
+                            text = entry.translations,
+                            fontSize = 15.sp,
+                            color = palette.text,
+                            lineHeight = 20.sp
+                        )
+                    }
+                }
+            } else if (!result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+                Text(
+                    text = result.mlKitTranslation,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.text
+                )
+            } else if (result.needsModelDownload) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (mlKitModelState == MlKitModelState.DOWNLOADING) {
+                            "Downloading offline model (~30 MB)..."
+                        } else {
+                            "Download offline EN-RU model for phrases and rare words"
+                        },
+                        fontSize = 13.sp,
+                        color = palette.secondaryText,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (mlKitModelState == MlKitModelState.DOWNLOADING) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent
+                        )
+                    } else {
+                        TextButton(
+                            onClick = onDownloadModel,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Download", fontSize = 12.5.sp)
+                        }
+                    }
+                }
+            } else if (result.bestShortTranslation.isBlank()) {
+                Text(
+                    text = "Translation not found",
+                    fontSize = 14.sp,
+                    color = palette.secondaryText
+                )
+            }
+
+            // Contextual AI meaning reveal ("In Context")
+            AnimatedVisibility(
+                visible = isContextualLoading || contextualMeaning != null || !contextualError.isNullOrBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.accent.copy(alpha = 0.09f),
+                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.28f))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                        when {
+                            isContextualLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "AI is checking meaning in this sentence...",
+                                    fontSize = 12.sp,
+                                    color = palette.secondaryText
+                                )
+                            }
+                            contextualMeaning != null -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "In context: ${contextualMeaning.contextualTranslation}",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.text
+                                    )
+                                }
+                                if (contextualMeaning.nuanceExplanation.isNotBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = contextualMeaning.nuanceExplanation,
+                                        fontSize = 12.5.sp,
+                                        color = palette.secondaryText,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                            }
+                            !contextualError.isNullOrBlank() -> Text(
+                                text = contextualError,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Contextual phrasal verb hint
+            val phrasal = result.phrasalMatch
+            if (!result.isPhrase && phrasal != null && phrasal.entries.isNotEmpty()) {
+                Spacer(Modifier.height(7.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectPhrasal(phrasal.matchedLemma) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.accent.copy(alpha = 0.10f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = phrasal.matchedLemma,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent
+                        )
+                        Text(
+                            text = " - ${phrasal.entries.first().translations}",
+                            fontSize = 12.5.sp,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Full sentence offline translation expansion
+            AnimatedVisibility(
+                visible = result.isTranslatingSentence || !result.sentenceTranslation.isNullOrBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    HorizontalDivider(color = palette.cardBorder)
+                    Spacer(Modifier.height(7.dp))
+                    if (result.isTranslatingSentence) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accent
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Translating sentence...",
+                                fontSize = 12.5.sp,
+                                color = palette.secondaryText
+                            )
+                        }
+                    } else if (!result.sentenceTranslation.isNullOrBlank()) {
+                        Text(
+                            text = result.sentenceTranslation,
+                            fontSize = 13.5.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = palette.text,
+                            lineHeight = 19.sp
+                        )
+                    }
+                }
+            }
+
+            // Zero-Spoiler "Who Is This?" Lore Tap-Card (instant 0ms Room match up to current chapter)
+            if (matchedLore != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.accent.copy(alpha = 0.11f),
+                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.34f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Explore,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "${matchedLore.canonicalName} · ${matchedLore.category}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.text
+                                )
+                            }
+                            Text(
+                                text = "Zero-spoiler",
+                                fontSize = 10.sp,
+                                color = palette.accent,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        val blurb = matchedLore.blurbRu.ifBlank { matchedLore.blurbEn }
+                        if (blurb.isNotBlank()) {
+                            Text(
+                                text = blurb,
+                                fontSize = 12.5.sp,
+                                color = palette.secondaryText,
+                                lineHeight = 17.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onJumpToLoreMention(matchedLore.firstChapter, matchedLore.firstCharOffset)
+                                    },
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.cardBg
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MyLocation,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Jump to 1st mention (Ch. ${matchedLore.firstChapter + 1})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Offline "Peek Original" paragraph comparison (for AI translated/adapted books & Brain-Tired overlay)
+            AnimatedVisibility(
+                visible = showOriginalPeek && !originalParagraphText.isNullOrBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.background.copy(alpha = 0.78f),
+                    border = BorderStroke(0.75.dp, palette.cardBorder)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "ORIGINAL PARAGRAPH",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = originalParagraphText.orEmpty(),
+                            fontSize = 12.5.sp,
+                            color = palette.text,
+                            lineHeight = 18.sp,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Quick English learning chips row (Context AI / Sentence / Grammar X-Ray / Original Peek)
+            if (result.contextSentence.isNotBlank() || !originalParagraphText.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!originalParagraphText.isNullOrBlank()) {
+                        item {
+                            PopupActionChip(
+                                label = if (showOriginalPeek) "Hide Original" else "Original",
+                                icon = Icons.Rounded.CompareArrows,
+                                tint = palette.accent,
+                                borderColor = palette.accent.copy(alpha = 0.35f),
+                                onClick = { showOriginalPeek = !showOriginalPeek }
+                            )
+                        }
+                    }
+                    if (result.contextSentence.isNotBlank() && contextualMeaning == null && !isContextualLoading) {
+                        item {
+                            PopupActionChip(
+                                label = "In Context",
+                                icon = Icons.Rounded.AutoAwesome,
+                                tint = palette.accent,
+                                borderColor = palette.accent.copy(alpha = 0.32f),
+                                onClick = onExplainInContext
+                            )
+                        }
+                    }
+                    if (result.contextSentence.isNotBlank() && result.sentenceTranslation.isNullOrBlank()) {
+                        item {
+                            PopupActionChip(
+                                label = "Sentence",
+                                icon = Icons.Rounded.Translate,
+                                tint = palette.text,
+                                borderColor = palette.cardBorder,
+                                onClick = onTranslateSentence
+                            )
+                        }
+                    }
+                    if (result.contextSentence.isNotBlank()) {
+                        item {
+                            PopupActionChip(
+                                label = "Grammar",
+                                icon = Icons.Rounded.Psychology,
+                                tint = palette.accent,
+                                borderColor = palette.accent.copy(alpha = 0.38f),
+                                onClick = onAnalyzeGrammar
+                            )
+                        }
+                        item {
+                            PopupActionChip(
+                                label = "Quote",
+                                icon = Icons.Rounded.FormatQuote,
+                                tint = palette.text,
+                                borderColor = palette.cardBorder,
+                                onClick = onHighlightQuote
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.7f))
+            Spacer(Modifier.height(2.dp))
+
+            // Bottom row: < phrase > arrows + Save to Cards
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onExpandLeft,
+                        enabled = canExpandLeft,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "Add previous word",
+                            tint = if (canExpandLeft) palette.text else palette.secondaryText.copy(alpha = 0.3f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = if (result.isPhrase) "phrase" else "word",
+                        fontSize = 11.sp,
+                        color = palette.secondaryText
+                    )
+                    IconButton(
+                        onClick = onExpandRight,
+                        enabled = canExpandRight,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Add next word",
+                            tint = if (canExpandRight) palette.text else palette.secondaryText.copy(alpha = 0.3f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                val highlightSave = !isSavedToVocab && lookupCount >= 2
+                TextButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSaveCard()
+                    },
+                    enabled = result.bestShortTranslation.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isSavedToVocab) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                        contentDescription = null,
+                        tint = when {
+                            isSavedToVocab -> MaterialTheme.colorScheme.tertiary
+                            highlightSave -> palette.accent
+                            else -> palette.text
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isSavedToVocab) "Saved" else "Save to Cards",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (highlightSave) FontWeight.SemiBold else FontWeight.Medium,
+                        color = when {
+                            isSavedToVocab -> MaterialTheme.colorScheme.tertiary
+                            highlightSave -> palette.accent
+                            else -> palette.text
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopupActionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: androidx.compose.ui.graphics.Color,
+    borderColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = tint.copy(alpha = 0.08f),
+        border = BorderStroke(0.75.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = tint
+            )
+        }
+    }
+}

@@ -1,0 +1,30 @@
+# Local signing credentials and keys (never commit)
+keystore/
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Local SDK & environment files
+local.properties
+.env
+*.env
+
+# Android / Gradle / Kotlin build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+.cxx/

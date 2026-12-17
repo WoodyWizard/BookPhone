@@ -1,0 +1,562 @@
+package com.bookphone.app.ui.vocab
+
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bookphone.app.data.db.VocabCardEntity
+import com.bookphone.app.data.translate.GrammarBreakdown
+import com.bookphone.app.data.translate.OfflineDictionary
+import com.bookphone.app.ui.reader.GrammarAnalysisSheet
+import com.bookphone.app.ui.theme.EmptyPlaceholder
+import com.bookphone.app.ui.theme.LiterataFontFamily
+import com.bookphone.app.ui.theme.pluralWords
+import kotlinx.coroutines.launch
+
+@Composable
+fun VocabScreen(
+    viewModel: VocabViewModel,
+    onStartReview: () -> Unit
+) {
+    val allCards by viewModel.allCards.collectAsStateWithLifecycle()
+    val filteredCards by viewModel.filteredCards.collectAsStateWithLifecycle()
+    val savedGrammars by viewModel.savedGrammarAnalyses.collectAsStateWithLifecycle()
+    val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedBook by viewModel.selectedBookFilter.collectAsStateWithLifecycle()
+    val dailyStats by viewModel.dailyStats.collectAsStateWithLifecycle()
+
+    var sectionTab by remember { mutableIntStateOf(0) } // 0 = Vocabulary, 1 = Grammar
+    var openedGrammar by remember { mutableStateOf<GrammarBreakdown?>(null) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val learnedCount = remember(allCards) { allCards.count { it.repetitions >= 2 || it.intervalDays >= 6 } }
+    val bookTitlesWithCounts = remember(allCards) {
+        allCards
+            .filter { it.bookTitle.isNotBlank() }
+            .groupBy { it.bookTitle }
+            .map { (title, list) -> title to list.size }
+            .sortedByDescending { it.second }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Cards & Grammar",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = "${pluralWords(allCards.size)} · $dueCount due · ${savedGrammars.size} breakdowns",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Sub-tabs: Vocabulary | Grammar X-Ray Cache
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = sectionTab == 0,
+                onClick = { sectionTab = 0 },
+                label = { Text("Words (${allCards.size})") },
+                shape = RoundedCornerShape(10.dp)
+            )
+            FilterChip(
+                selected = sectionTab == 1,
+                onClick = { sectionTab = 1 },
+                label = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.Psychology, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text("Grammar (${savedGrammars.size})")
+                    }
+                },
+                shape = RoundedCornerShape(10.dp)
+            )
+        }
+
+        if (sectionTab == 1) {
+            if (savedGrammars.isEmpty()) {
+                EmptyPlaceholder(
+                    title = "No saved breakdowns yet",
+                    subtitle = "Tap any word inside a tricky English sentence while reading and choose \"Grammar\". Every breakdown is cached here for instant offline review."
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(savedGrammars, key = { it.sentenceHash }) { item ->
+                        SavedGrammarRow(
+                            item = item,
+                            onClick = { openedGrammar = item },
+                            onDelete = { viewModel.deleteGrammarAnalysis(item.sentenceHash) }
+                        )
+                    }
+                }
+            }
+
+            openedGrammar?.let { g ->
+                GrammarAnalysisSheet(
+                    sentence = g.sentence,
+                    breakdown = g,
+                    isLoading = false,
+                    errorMessage = null,
+                    onSpeakSentence = { viewModel.ttsSpeaker.speakEnglish(it) },
+                    onRefresh = {},
+                    onDismiss = { openedGrammar = null }
+                )
+            }
+            return
+        }
+
+        if (allCards.isEmpty()) {
+            EmptyPlaceholder(
+                title = "Your vocabulary is empty",
+                subtitle = "Tap any English word while reading and choose \"Save to Cards\". Each card keeps its quote and context from the book."
+            )
+            return
+        }
+
+        // Compact Learning Progress Summary Card (Due / Learned / Streak)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp, horizontal = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                LearningStatMetric(
+                    value = dueCount.toString(),
+                    label = "Due Today",
+                    accent = dueCount > 0,
+                    modifier = Modifier.weight(1f)
+                )
+                LearningStatMetric(
+                    value = learnedCount.toString(),
+                    label = "Learned",
+                    accent = false,
+                    modifier = Modifier.weight(1f)
+                )
+                LearningStatMetric(
+                    value = if (dailyStats.streakDays > 0) "${dailyStats.streakDays}d" else "0d",
+                    label = "Streak",
+                    accent = dailyStats.streakDays > 0,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Action buttons: SM-2 review + Anki export
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val reviewLabel = when {
+                selectedBook != null -> "Study Book (${filteredCards.size})"
+                dueCount > 0 -> "Review ($dueCount)"
+                else -> "Practice"
+            }
+            Button(
+                onClick = onStartReview,
+                modifier = Modifier.weight(1.25f),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(reviewLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val uri = viewModel.exportAnkiFile() ?: return@launch
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/tab-separated-values"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "BookPhone Anki Deck")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Export to Anki"))
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Anki (.tsv)")
+            }
+        }
+
+        // Compact search bar
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .height(42.dp),
+            shape = RoundedCornerShape(13.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search words and translations...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = viewModel::updateSearch,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.updateSearch("") }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        // Filter cards by source book (also focuses SM-2 review on that book!)
+        if (bookTitlesWithCounts.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedBook == null,
+                        onClick = { viewModel.selectBookFilter(null) },
+                        label = { Text("All Books") },
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+                items(bookTitlesWithCounts) { (title, count) ->
+                    FilterChip(
+                        selected = selectedBook == title,
+                        onClick = { viewModel.selectBookFilter(title) },
+                        label = { Text("$title ($count)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(filteredCards, key = { it.id }) { card ->
+                VocabCardRow(
+                    card = card,
+                    onSpeak = { viewModel.ttsSpeaker.speakEnglish(card.displayWord) },
+                    onDelete = { viewModel.deleteCard(card.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LearningStatMetric(
+    value: String,
+    label: String,
+    accent: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = LiterataFontFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun VocabCardRow(
+    card: VocabCardEntity,
+    onSpeak: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = card.displayWord,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = LiterataFontFamily)
+                        )
+                        if (card.partOfSpeech.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = OfflineDictionary.normalizePosTag(card.partOfSpeech),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                    if (card.ipa.isNotBlank()) {
+                        Text(
+                            text = card.ipa,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(onClick = onSpeak, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = "Speak",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete card",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = card.translation,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            if (card.contextSentence.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "\"${card.contextSentence}\"",
+                    style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (card.bookTitle.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = card.bookTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedGrammarRow(
+    item: GrammarBreakdown,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (item.tenseName.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = item.tenseName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete breakdown",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = item.sentence,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = LiterataFontFamily),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.naturalTranslation.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = item.naturalTranslation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (item.bookTitle.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = item.bookTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}

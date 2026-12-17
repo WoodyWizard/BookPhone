@@ -1,0 +1,1628 @@
+package com.bookphone.app.ui.reader
+
+import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bookphone.app.data.db.BookEntity
+import com.bookphone.app.data.db.QuoteHighlightEntity
+import com.bookphone.app.data.notes.HighlightMarkerColor
+import com.bookphone.app.data.parser.BookDocument
+import com.bookphone.app.data.parser.DocBlock
+import com.bookphone.app.data.prefs.ReaderSettings
+import com.bookphone.app.data.translate.EnglishLemmatizer
+import com.bookphone.app.data.translate.WordMemoryLevel
+import com.bookphone.app.ui.theme.LiterataFontFamily
+import com.bookphone.app.ui.theme.ReaderPalette
+import com.bookphone.app.ui.theme.toFontFamily
+import kotlin.math.roundToInt
+
+@Composable
+fun TextReaderView(
+    document: BookDocument,
+    chapterIndex: Int,
+    targetCharOffset: Int,
+    settings: ReaderSettings,
+    palette: ReaderPalette,
+    isChromeVisible: Boolean = false,
+    oneTapTranslateActive: Boolean,
+    activeSelection: TappedWordSelection?,
+    wordMemoryMap: Map<String, WordMemoryLevel>,
+    audioHighlight: Triple<Int, Int, Int>? = null, // (blockIndex, wordStartInBlock, wordEndInBlock)
+    bilingualPeekMode: Boolean = false,
+    bilingualShowAllSubtitles: Boolean = false,
+    openCurtainBlocks: Set<Int> = emptySet(),
+    editedBlockIndices: Set<Int> = emptySet(),
+    curtainOfflineTranslations: Map<Int, String> = emptyMap(),
+    translatingCurtainBlock: Int? = null,
+    chapterHighlights: Map<Int, QuoteHighlightEntity> = emptyMap(),
+    nextBookInSeries: BookEntity?,
+    pageTurnCommand: Int,
+    onPositionChanged: (chapterIndex: Int, pageInChapter: Int, totalPages: Int, charOffset: Int) -> Unit,
+    onVisibleBlocksChanged: (List<Int>) -> Unit = {},
+    onRequestChapter: (newChapterIndex: Int, startFromEnd: Boolean) -> Unit,
+    onWordTapped: (blockId: String, rawText: String, charOffset: Int, tapYFraction: Float, sourceText: String?) -> Unit,
+    onPhraseRangeSelected: (blockId: String, rawText: String, startOffset: Int, endOffset: Int, tapYFraction: Float) -> Unit,
+    onToggleCurtain: (blockIndex: Int) -> Unit = {},
+    onTranslateCurtainOffline: (blockIndex: Int, text: String) -> Unit = { _, _ -> },
+    onOpenParagraphRepair: (blockIndex: Int, currentText: String, sourceText: String?) -> Unit = { _, _, _ -> },
+    onOpenParagraphHighlight: (blockIndex: Int, currentText: String, charOffset: Int) -> Unit = { _, _, _ -> },
+    onToggleSubtitles: () -> Unit = {},
+    onExitPeekMode: () -> Unit = {},
+    onFootnoteTapped: (refId: String) -> Unit,
+    onToggleChrome: () -> Unit,
+    onHideChrome: () -> Unit = onToggleChrome,
+    onDismissTranslation: () -> Unit,
+    onOpenNextBookInSeries: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeChapterIdx = chapterIndex.coerceIn(0, (document.chapters.size - 1).coerceAtLeast(0))
+    val chapter = document.chapters.getOrNull(safeChapterIdx) ?: return
+
+    if (settings.scrollMode) {
+        ScrollChapterReaderView(
+            document = document,
+            chapterIndex = safeChapterIdx,
+            targetCharOffset = targetCharOffset,
+            settings = settings,
+            palette = palette,
+            isChromeVisible = isChromeVisible,
+            oneTapTranslateActive = oneTapTranslateActive,
+            activeSelection = activeSelection,
+            wordMemoryMap = wordMemoryMap,
+            audioHighlight = audioHighlight,
+            bilingualPeekMode = bilingualPeekMode,
+            bilingualShowAllSubtitles = bilingualShowAllSubtitles,
+            openCurtainBlocks = openCurtainBlocks,
+            editedBlockIndices = editedBlockIndices,
+            curtainOfflineTranslations = curtainOfflineTranslations,
+            translatingCurtainBlock = translatingCurtainBlock,
+            chapterHighlights = chapterHighlights,
+            nextBookInSeries = nextBookInSeries,
+            onPositionChanged = onPositionChanged,
+            onVisibleBlocksChanged = onVisibleBlocksChanged,
+            onRequestChapter = onRequestChapter,
+            onWordTapped = onWordTapped,
+            onPhraseRangeSelected = onPhraseRangeSelected,
+            onToggleCurtain = onToggleCurtain,
+            onTranslateCurtainOffline = onTranslateCurtainOffline,
+            onOpenParagraphRepair = onOpenParagraphRepair,
+            onOpenParagraphHighlight = onOpenParagraphHighlight,
+            onToggleSubtitles = onToggleSubtitles,
+            onExitPeekMode = onExitPeekMode,
+            onFootnoteTapped = onFootnoteTapped,
+            onToggleChrome = onToggleChrome,
+            onHideChrome = onHideChrome,
+            onDismissTranslation = onDismissTranslation,
+            onOpenNextBookInSeries = onOpenNextBookInSeries,
+            modifier = modifier
+        )
+        return
+    }
+
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    var viewportTopY by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(1f) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .onGloballyPositioned { coords ->
+                viewportTopY = coords.positionInRoot().y
+                viewportHeightPx = coords.size.height.toFloat().coerceAtLeast(1f)
+            }
+    ) {
+        val hMarginPx = with(density) { settings.horizontalMarginDp.dp.roundToPx() }
+        val topHeaderPx = with(density) { 42.dp.roundToPx() }
+        val bottomFooterPx = with(density) { 42.dp.roundToPx() }
+        val peekStripPx = if (bilingualPeekMode) with(density) { 46.dp.roundToPx() } else 0
+        val peekRailPx = if (bilingualPeekMode) with(density) { 14.dp.roundToPx() } else 0
+        val safeBottomBufferPx = with(density) { 20.dp.roundToPx() }
+        val pageWidthPx = (constraints.maxWidth - hMarginPx * 2 - peekRailPx).coerceAtLeast(100)
+        val pageHeightPx = (constraints.maxHeight - topHeaderPx - bottomFooterPx - peekStripPx - safeBottomBufferPx)
+            .coerceAtLeast(160)
+
+        val pages = remember(
+            chapter,
+            pageWidthPx,
+            pageHeightPx,
+            bilingualPeekMode,
+            settings.font,
+            settings.fontSizeSp,
+            settings.lineHeightMultiplier,
+            settings.justifyText,
+            palette.isDark
+        ) {
+            TextPaginator.paginateChapter(
+                chapter = chapter,
+                textMeasurer = textMeasurer,
+                settings = settings,
+                palette = palette,
+                pageWidthPx = pageWidthPx,
+                pageHeightPx = pageHeightPx,
+                density = density.density
+            )
+        }
+
+        var currentPageIdx by remember(safeChapterIdx, pages.size) {
+            val initial = if (targetCharOffset < 0) {
+                (pages.size - 1).coerceAtLeast(0)
+            } else {
+                pages.indexOfLast { it.chapterCharStart <= targetCharOffset }.coerceAtLeast(0)
+            }
+            mutableIntStateOf(initial.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+        }
+        var pageDirection by remember { mutableIntStateOf(1) }
+
+        val currentPage = pages.getOrNull(currentPageIdx) ?: pages.first()
+
+        fun goNextPage() {
+            if (isChromeVisible) onHideChrome()
+            onDismissTranslation()
+            pageDirection = 1
+            if (currentPageIdx + 1 < pages.size) {
+                currentPageIdx++
+            } else if (safeChapterIdx + 1 < document.chapters.size) {
+                onRequestChapter(safeChapterIdx + 1, false)
+            }
+        }
+
+        fun goPrevPage() {
+            if (isChromeVisible) onHideChrome()
+            onDismissTranslation()
+            pageDirection = -1
+            if (currentPageIdx > 0) {
+                currentPageIdx--
+            } else if (safeChapterIdx > 0) {
+                onRequestChapter(safeChapterIdx - 1, true)
+            }
+        }
+
+        // Handle hardware volume key paging signals
+        var lastHandledCommand by remember { mutableIntStateOf(pageTurnCommand) }
+        LaunchedEffect(pageTurnCommand) {
+            if (pageTurnCommand != lastHandledCommand) {
+                val diff = pageTurnCommand - lastHandledCommand
+                lastHandledCommand = pageTurnCommand
+                if (diff > 0) goNextPage() else if (diff < 0) goPrevPage()
+            }
+        }
+
+        LaunchedEffect(safeChapterIdx, currentPageIdx, pages.size, currentPage) {
+            onPositionChanged(
+                safeChapterIdx,
+                currentPageIdx,
+                pages.size,
+                currentPage.chapterCharStart
+            )
+            val visibleBlocks = currentPage.items
+                .filterIsInstance<PageItem.TextBlock>()
+                .map { it.blockIndex }
+                .filter { it >= 0 }
+                .distinct()
+            onVisibleBlocksChanged(visibleBlocks)
+        }
+
+        // Auto-turn page cleanly whenever Immersion Audio karaoke crosses a page boundary!
+        LaunchedEffect(audioHighlight, pages) {
+            if (audioHighlight != null) {
+                val (aBlk, aStart, _) = audioHighlight
+                val targetIdx = pages.indexOfFirst { pg ->
+                    pg.items.any { item ->
+                        item is PageItem.TextBlock &&
+                            item.blockIndex == aBlk &&
+                            aStart in item.blockCharOffset..(item.blockCharOffset + item.rawText.length)
+                    }
+                }
+                if (targetIdx >= 0 && targetIdx != currentPageIdx) {
+                    pageDirection = if (targetIdx > currentPageIdx) 1 else -1
+                    currentPageIdx = targetIdx
+                }
+            }
+        }
+
+        var dragAccumulator by remember { mutableFloatStateOf(0f) }
+        val swipeThresholdPx = with(density) { 52.dp.toPx() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(safeChapterIdx, currentPageIdx, pages.size) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragAccumulator = 0f },
+                        onHorizontalDrag = { _, dragAmount -> dragAccumulator += dragAmount },
+                        onDragEnd = {
+                            if (dragAccumulator < -swipeThresholdPx) {
+                                goNextPage()
+                            } else if (dragAccumulator > swipeThresholdPx) {
+                                goPrevPage()
+                            }
+                            dragAccumulator = 0f
+                        },
+                        onDragCancel = { dragAccumulator = 0f }
+                    )
+                }
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Subtle top chapter running header (tap toggles chrome)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clickable { onToggleChrome() }
+                        .padding(horizontal = settings.horizontalMarginDp.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = chapter.title,
+                        fontSize = 11.5.sp,
+                        color = palette.secondaryText.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (oneTapTranslateActive) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "1-tap EN->RU",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+
+                // Non-overlapping docked Peek & Edit control strip (sits cleanly below header, never covers chapter heading)
+                AnimatedVisibility(
+                    visible = bilingualPeekMode,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    BilingualPeekDockedStrip(
+                        showAllSubtitles = bilingualShowAllSubtitles,
+                        palette = palette,
+                        onToggleSubtitles = onToggleSubtitles,
+                        onExitPeekMode = onExitPeekMode,
+                        modifier = Modifier.padding(
+                            start = settings.horizontalMarginDp.dp,
+                            end = settings.horizontalMarginDp.dp,
+                            bottom = 6.dp
+                        )
+                    )
+                }
+
+                // Page body content
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .pointerInput(oneTapTranslateActive, activeSelection, isChromeVisible) {
+                            detectTapGestures { offset ->
+                                if (isChromeVisible) {
+                                    onHideChrome()
+                                    return@detectTapGestures
+                                }
+                                if (activeSelection != null) {
+                                    onDismissTranslation()
+                                    return@detectTapGestures
+                                }
+                                val width = size.width.toFloat().coerceAtLeast(1f)
+                                val edgeRatio = if (oneTapTranslateActive) 0.11f else 0.28f
+                                when {
+                                    offset.x < width * edgeRatio -> goPrevPage()
+                                    offset.x > width * (1f - edgeRatio) -> goNextPage()
+                                    else -> onToggleChrome()
+                                }
+                            }
+                        }
+                        .padding(horizontal = settings.horizontalMarginDp.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = Triple(safeChapterIdx, currentPageIdx, currentPage),
+                        transitionSpec = {
+                            val dir = if (pageDirection >= 0) 1 else -1
+                            (slideInHorizontally(
+                                animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> dir * (fullWidth / 5) }
+                            ) + fadeIn(tween(115)))
+                                .togetherWith(
+                                    slideOutHorizontally(
+                                        animationSpec = tween(durationMillis = 135, easing = FastOutSlowInEasing),
+                                        targetOffsetX = { fullWidth -> -dir * (fullWidth / 6) }
+                                    ) + fadeOut(tween(100))
+                                )
+                        },
+                        label = "reader_page_turn"
+                    ) { (animChIdx, animPageIdx, animPage) ->
+                        val pageScrollModifier = if (bilingualPeekMode) {
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
+                        Column(modifier = pageScrollModifier) {
+                            animPage.items.forEach { item ->
+                                RenderPageItem(
+                                    item = item,
+                                    palette = palette,
+                                    isChromeVisible = isChromeVisible,
+                                    oneTapTranslateActive = oneTapTranslateActive,
+                                    activeSelection = activeSelection,
+                                    wordMemoryMap = wordMemoryMap,
+                                    audioHighlight = audioHighlight,
+                                    bilingualPeekMode = bilingualPeekMode,
+                                    bilingualShowAllSubtitles = bilingualShowAllSubtitles,
+                                    openCurtainBlocks = openCurtainBlocks,
+                                    editedBlockIndices = editedBlockIndices,
+                                    curtainOfflineTranslations = curtainOfflineTranslations,
+                                    translatingCurtainBlock = translatingCurtainBlock,
+                                    chapterHighlights = chapterHighlights,
+                                    highlightLearningWords = settings.highlightLearningWords && document.language.equals("en", true),
+                                    viewportTopY = viewportTopY,
+                                    viewportHeightPx = viewportHeightPx,
+                                    onWordTapped = { id, raw, off, yFrac, src ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onWordTapped(id, raw, off, yFrac, src)
+                                    },
+                                    onPhraseRangeSelected = onPhraseRangeSelected,
+                                    onToggleCurtain = onToggleCurtain,
+                                    onTranslateCurtainOffline = onTranslateCurtainOffline,
+                                    onOpenParagraphRepair = onOpenParagraphRepair,
+                                    onOpenParagraphHighlight = onOpenParagraphHighlight,
+                                    onFootnoteTapped = onFootnoteTapped,
+                                    onHideChrome = onHideChrome,
+                                    onPlainAreaTap = {
+                                        if (isChromeVisible) onHideChrome()
+                                        else if (activeSelection != null) onDismissTranslation()
+                                        else onToggleChrome()
+                                    }
+                                )
+                            }
+
+                            // End-of-book next-in-series prompt on final page
+                            val isFinalPage = animChIdx == document.chapters.lastIndex && animPageIdx == pages.lastIndex
+                            if (isFinalPage && nextBookInSeries != null) {
+                                Spacer(Modifier.height(20.dp))
+                                NextInSeriesBanner(
+                                    nextBook = nextBookInSeries,
+                                    palette = palette,
+                                    onOpen = { onOpenNextBookInSeries(nextBookInSeries.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Subtle bottom progress footer (tap toggles chrome)
+                val charsBefore = document.chapters.take(safeChapterIdx).sumOf { it.estimatedCharCount }
+                val bookPct = (((charsBefore + currentPage.chapterCharStart).toFloat() /
+                    document.totalEstimatedChars.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
+
+                val pagesRemainingInChapter = (pages.size - 1 - currentPageIdx).coerceAtLeast(0)
+                val chapterRemainingChars = (chapter.estimatedCharCount - currentPage.chapterCharStart).coerceAtLeast(0)
+                val minsLeftInChapter = (chapterRemainingChars / 1350f).roundToInt().coerceAtLeast(1)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clickable { onToggleChrome() }
+                        .padding(horizontal = settings.horizontalMarginDp.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (activeSelection == null && audioHighlight == null) {
+                        Text(
+                            text = if (pagesRemainingInChapter > 0) {
+                                "p. ${currentPageIdx + 1} / ${pages.size} · ~${minsLeftInChapter}m in ch."
+                            } else {
+                                "p. ${currentPageIdx + 1} / ${pages.size}"
+                            },
+                            fontSize = 11.5.sp,
+                            color = palette.secondaryText.copy(alpha = 0.8f)
+                        )
+                        Text(
+                            text = "$bookPct%",
+                            fontSize = 11.5.sp,
+                            color = palette.secondaryText.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+            }
+
+            // Narrow invisible edge zones for reliable 1-thumb paging even over wide paragraphs
+            val edgeWidth = if (bilingualPeekMode) 14.dp else 20.dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight(0.76f)
+                    .width(edgeWidth)
+                    .clickable { goPrevPage() }
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight(0.76f)
+                    .width(edgeWidth)
+                    .clickable { goNextPage() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScrollChapterReaderView(
+    document: BookDocument,
+    chapterIndex: Int,
+    targetCharOffset: Int,
+    settings: ReaderSettings,
+    palette: ReaderPalette,
+    isChromeVisible: Boolean,
+    oneTapTranslateActive: Boolean,
+    activeSelection: TappedWordSelection?,
+    wordMemoryMap: Map<String, WordMemoryLevel>,
+    audioHighlight: Triple<Int, Int, Int>? = null,
+    bilingualPeekMode: Boolean = false,
+    bilingualShowAllSubtitles: Boolean = false,
+    openCurtainBlocks: Set<Int> = emptySet(),
+    editedBlockIndices: Set<Int> = emptySet(),
+    curtainOfflineTranslations: Map<Int, String> = emptyMap(),
+    translatingCurtainBlock: Int? = null,
+    chapterHighlights: Map<Int, QuoteHighlightEntity> = emptyMap(),
+    nextBookInSeries: BookEntity?,
+    onPositionChanged: (Int, Int, Int, Int) -> Unit,
+    onVisibleBlocksChanged: (List<Int>) -> Unit = {},
+    onRequestChapter: (Int, Boolean) -> Unit,
+    onWordTapped: (String, String, Int, Float, String?) -> Unit,
+    onPhraseRangeSelected: (String, String, Int, Int, Float) -> Unit,
+    onToggleCurtain: (Int) -> Unit = {},
+    onTranslateCurtainOffline: (Int, String) -> Unit = { _, _ -> },
+    onOpenParagraphRepair: (Int, String, String?) -> Unit = { _, _, _ -> },
+    onOpenParagraphHighlight: (Int, String, Int) -> Unit = { _, _, _ -> },
+    onToggleSubtitles: () -> Unit = {},
+    onExitPeekMode: () -> Unit = {},
+    onFootnoteTapped: (String) -> Unit,
+    onToggleChrome: () -> Unit,
+    onHideChrome: () -> Unit,
+    onDismissTranslation: () -> Unit,
+    onOpenNextBookInSeries: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chapter = document.chapters.getOrNull(chapterIndex) ?: return
+    val fontFamily = settings.font.toFontFamily()
+    val bodyStyle = androidx.compose.ui.text.TextStyle(
+        fontFamily = fontFamily,
+        fontSize = settings.fontSizeSp.sp,
+        lineHeight = (settings.fontSizeSp * settings.lineHeightMultiplier).sp,
+        color = palette.text
+    )
+    val headingStyle = androidx.compose.ui.text.TextStyle(
+        fontFamily = fontFamily,
+        fontSize = (settings.fontSizeSp * 1.32f).sp,
+        lineHeight = (settings.fontSizeSp * 1.32f * 1.3f).sp,
+        fontWeight = FontWeight.SemiBold,
+        color = palette.text
+    )
+
+    val scrollItems = remember(chapter, settings, palette.isDark) {
+        var cursor = 0
+        chapter.blocks.mapIndexed { idx, block ->
+            val start = cursor
+            when (block) {
+                is DocBlock.Heading -> {
+                    cursor += block.text.length + 2
+                    PageItem.TextBlock(
+                        id = "sc_${chapter.index}_$idx",
+                        annotated = AnnotatedString(block.text),
+                        rawText = block.text,
+                        textStyle = headingStyle,
+                        chapterCharStart = start,
+                        isHeading = true,
+                        topPaddingPx = 28,
+                        bottomPaddingPx = 18,
+                        blockIndex = idx
+                    )
+                }
+                is DocBlock.Paragraph -> {
+                    cursor += block.text.length + 1
+                    PageItem.TextBlock(
+                        id = "sc_${chapter.index}_$idx",
+                        annotated = TextPaginator.buildStyledText(
+                            block.text,
+                            block.spans,
+                            palette.accent,
+                            indentFirstLine = !block.isFirstAfterHeading
+                        ),
+                        rawText = block.text,
+                        textStyle = bodyStyle,
+                        chapterCharStart = start,
+                        bottomPaddingPx = 18,
+                        footnoteRefs = block.spans.filter { it.style == com.bookphone.app.data.parser.InlineStyle.FOOTNOTE_REF },
+                        blockIndex = idx,
+                        sourceText = block.sourceText
+                    )
+                }
+                is DocBlock.Quote -> {
+                    val full = if (!block.attribution.isNullOrBlank()) "${block.text}\n- ${block.attribution}" else block.text
+                    cursor += full.length + 2
+                    PageItem.TextBlock(
+                        id = "sc_${chapter.index}_$idx",
+                        annotated = AnnotatedString(full),
+                        rawText = full,
+                        textStyle = bodyStyle.copy(
+                            color = palette.secondaryText,
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                        ),
+                        chapterCharStart = start,
+                        isQuote = true,
+                        topPaddingPx = 14,
+                        bottomPaddingPx = 14,
+                        blockIndex = idx
+                    )
+                }
+                is DocBlock.Poem -> {
+                    val joined = block.lines.joinToString("\n")
+                    cursor += joined.length + 2
+                    PageItem.TextBlock(
+                        id = "sc_${chapter.index}_$idx",
+                        annotated = AnnotatedString(joined),
+                        rawText = joined,
+                        textStyle = bodyStyle.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                        chapterCharStart = start,
+                        isQuote = true,
+                        topPaddingPx = 14,
+                        bottomPaddingPx = 14,
+                        blockIndex = idx
+                    )
+                }
+                is DocBlock.Image -> {
+                    cursor += 200
+                    PageItem.ImageBlock("sc_img_${chapter.index}_$idx", block.bytes, block.caption, start)
+                }
+                is DocBlock.Divider -> {
+                    cursor += 20
+                    PageItem.DividerBlock("sc_div_${chapter.index}_$idx", start)
+                }
+            }
+        }
+    }
+
+    var scrollViewportTopY by remember { mutableFloatStateOf(0f) }
+    var scrollViewportHeightPx by remember { mutableFloatStateOf(1f) }
+    val scrollHaptics = LocalHapticFeedback.current
+
+    val initialScrollIdx = remember(chapterIndex, scrollItems.size) {
+        if (targetCharOffset < 0) {
+            (scrollItems.size - 1).coerceAtLeast(0)
+        } else {
+            scrollItems.indexOfLast {
+                val cs = when (it) {
+                    is PageItem.TextBlock -> it.chapterCharStart
+                    is PageItem.ImageBlock -> it.chapterCharStart
+                    is PageItem.DividerBlock -> it.chapterCharStart
+                }
+                cs <= targetCharOffset
+            }.coerceAtLeast(0)
+        }
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIdx)
+
+    // Auto-hide top/bottom chrome smoothly as soon as the user starts scrolling!
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && isChromeVisible) {
+            onHideChrome()
+        }
+    }
+
+    // Track real scroll position & visible blocks in chapter
+    LaunchedEffect(chapterIndex, listState.firstVisibleItemIndex, scrollItems.size) {
+        val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, (scrollItems.size - 1).coerceAtLeast(0))
+        val firstItem = scrollItems.getOrNull(firstIdx)
+        val charStart = when (firstItem) {
+            is PageItem.TextBlock -> firstItem.chapterCharStart
+            is PageItem.ImageBlock -> firstItem.chapterCharStart
+            is PageItem.DividerBlock -> firstItem.chapterCharStart
+            null -> 0
+        }
+        onPositionChanged(chapterIndex, firstIdx, scrollItems.size.coerceAtLeast(1), charStart)
+        val visibleBlocks = listState.layoutInfo.visibleItemsInfo
+            .mapNotNull { info -> (scrollItems.getOrNull(info.index) as? PageItem.TextBlock)?.blockIndex }
+            .filter { it >= 0 }
+            .distinct()
+            .ifEmpty { chapter.blocks.indices.drop(firstIdx).take(8).toList() }
+        onVisibleBlocksChanged(visibleBlocks)
+    }
+
+    val charsBefore = remember(document, chapterIndex) {
+        document.chapters.take(chapterIndex).sumOf { it.estimatedCharCount }
+    }
+    val currentScrollChar = when (val item = scrollItems.getOrNull(listState.firstVisibleItemIndex)) {
+        is PageItem.TextBlock -> item.chapterCharStart
+        is PageItem.ImageBlock -> item.chapterCharStart
+        is PageItem.DividerBlock -> item.chapterCharStart
+        null -> 0
+    }
+    val bookPct = (((charsBefore + currentScrollChar).toFloat() /
+        document.totalEstimatedChars.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.background)
+    ) {
+        // Dedicated non-overlapping top running header (1-tap toggles chrome cleanly!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .clickable { onToggleChrome() }
+                .padding(horizontal = settings.horizontalMarginDp.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = chapter.title,
+                fontSize = 11.5.sp,
+                color = palette.secondaryText.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (oneTapTranslateActive) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "1-tap EN->RU",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accent.copy(alpha = 0.85f)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = bilingualPeekMode,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            BilingualPeekDockedStrip(
+                showAllSubtitles = bilingualShowAllSubtitles,
+                palette = palette,
+                onToggleSubtitles = onToggleSubtitles,
+                onExitPeekMode = onExitPeekMode,
+                modifier = Modifier.padding(
+                    start = settings.horizontalMarginDp.dp,
+                    end = settings.horizontalMarginDp.dp,
+                    top = 2.dp,
+                    bottom = 6.dp
+                )
+            )
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .pointerInput(isChromeVisible, activeSelection) {
+                    detectTapGestures {
+                        when {
+                            isChromeVisible -> onHideChrome()
+                            activeSelection != null -> onDismissTranslation()
+                            else -> onToggleChrome()
+                        }
+                    }
+                }
+                .onGloballyPositioned { coords ->
+                    scrollViewportTopY = coords.positionInRoot().y
+                    scrollViewportHeightPx = coords.size.height.toFloat().coerceAtLeast(1f)
+                },
+            contentPadding = PaddingValues(
+                start = settings.horizontalMarginDp.dp,
+                end = settings.horizontalMarginDp.dp,
+                top = 8.dp,
+                bottom = 84.dp
+            )
+        ) {
+            items(scrollItems, key = {
+                when (it) {
+                    is PageItem.TextBlock -> it.id
+                    is PageItem.ImageBlock -> it.id
+                    is PageItem.DividerBlock -> it.id
+                }
+            }) { item ->
+                RenderPageItem(
+                    item = item,
+                    palette = palette,
+                    isChromeVisible = isChromeVisible,
+                    oneTapTranslateActive = oneTapTranslateActive,
+                    activeSelection = activeSelection,
+                    wordMemoryMap = wordMemoryMap,
+                    audioHighlight = audioHighlight,
+                    bilingualPeekMode = bilingualPeekMode,
+                    bilingualShowAllSubtitles = bilingualShowAllSubtitles,
+                    openCurtainBlocks = openCurtainBlocks,
+                    editedBlockIndices = editedBlockIndices,
+                    curtainOfflineTranslations = curtainOfflineTranslations,
+                    translatingCurtainBlock = translatingCurtainBlock,
+                    chapterHighlights = chapterHighlights,
+                    highlightLearningWords = settings.highlightLearningWords && document.language.equals("en", true),
+                    viewportTopY = scrollViewportTopY,
+                    viewportHeightPx = scrollViewportHeightPx,
+                    onWordTapped = { id, raw, off, yFrac, src ->
+                        scrollHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onWordTapped(id, raw, off, yFrac, src)
+                    },
+                    onPhraseRangeSelected = onPhraseRangeSelected,
+                    onToggleCurtain = onToggleCurtain,
+                    onTranslateCurtainOffline = onTranslateCurtainOffline,
+                    onOpenParagraphRepair = onOpenParagraphRepair,
+                    onOpenParagraphHighlight = onOpenParagraphHighlight,
+                    onFootnoteTapped = onFootnoteTapped,
+                    onHideChrome = onHideChrome,
+                    onPlainAreaTap = {
+                        if (isChromeVisible) onHideChrome()
+                        else if (activeSelection != null) onDismissTranslation()
+                        else onToggleChrome()
+                    }
+                )
+            }
+
+            item {
+                Spacer(Modifier.height(24.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (chapterIndex > 0) {
+                        OutlinedButton(
+                            onClick = { onRequestChapter(chapterIndex - 1, false) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Prev chapter")
+                        }
+                    }
+                    if (chapterIndex + 1 < document.chapters.size) {
+                        Button(
+                            onClick = { onRequestChapter(chapterIndex + 1, false) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Next chapter")
+                        }
+                    }
+                }
+                if (chapterIndex == document.chapters.lastIndex && nextBookInSeries != null) {
+                    Spacer(Modifier.height(16.dp))
+                    NextInSeriesBanner(
+                        nextBook = nextBookInSeries,
+                        palette = palette,
+                        onOpen = { onOpenNextBookInSeries(nextBookInSeries.id) }
+                    )
+                }
+            }
+        }
+
+        // Dedicated non-overlapping bottom progress footer (clean breathing room + 1-tap menu toggle)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clickable { onToggleChrome() }
+                .padding(horizontal = settings.horizontalMarginDp.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (activeSelection == null && audioHighlight == null) {
+                Text(
+                    text = "Ch. ${chapterIndex + 1} / ${document.chapters.size}",
+                    fontSize = 11.5.sp,
+                    color = palette.secondaryText.copy(alpha = 0.78f)
+                )
+                Text(
+                    text = "$bookPct%",
+                    fontSize = 11.5.sp,
+                    color = palette.secondaryText.copy(alpha = 0.78f)
+                )
+            }
+        }
+    }
+}
+
+private val SKIP_PASSIVE_LOOKUP_UNDERLINE = setOf(
+    "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
+    "not", "but", "you", "his", "her", "she", "they", "have", "had", "has",
+    "what", "when", "where", "into", "out", "all", "can", "who", "will"
+)
+
+@Composable
+private fun RenderPageItem(
+    item: PageItem,
+    palette: ReaderPalette,
+    isChromeVisible: Boolean = false,
+    oneTapTranslateActive: Boolean,
+    activeSelection: TappedWordSelection?,
+    wordMemoryMap: Map<String, WordMemoryLevel>,
+    audioHighlight: Triple<Int, Int, Int>? = null,
+    bilingualPeekMode: Boolean = false,
+    bilingualShowAllSubtitles: Boolean = false,
+    openCurtainBlocks: Set<Int> = emptySet(),
+    editedBlockIndices: Set<Int> = emptySet(),
+    curtainOfflineTranslations: Map<Int, String> = emptyMap(),
+    translatingCurtainBlock: Int? = null,
+    chapterHighlights: Map<Int, QuoteHighlightEntity> = emptyMap(),
+    highlightLearningWords: Boolean,
+    viewportTopY: Float,
+    viewportHeightPx: Float,
+    onWordTapped: (String, String, Int, Float, String?) -> Unit,
+    onPhraseRangeSelected: (String, String, Int, Int, Float) -> Unit,
+    onToggleCurtain: (Int) -> Unit = {},
+    onTranslateCurtainOffline: (Int, String) -> Unit = { _, _ -> },
+    onOpenParagraphRepair: (Int, String, String?) -> Unit = { _, _, _ -> },
+    onOpenParagraphHighlight: (Int, String, Int) -> Unit = { _, _, _ -> },
+    onFootnoteTapped: (String) -> Unit,
+    onHideChrome: () -> Unit = {},
+    onPlainAreaTap: () -> Unit
+) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    when (item) {
+        is PageItem.TextBlock -> {
+            val topDp = with(density) { item.topPaddingPx.toDp() }
+            val bottomDp = with(density) { item.bottomPaddingPx.toDp() }
+
+            val displayAnnotated = remember(
+                item.annotated,
+                item.blockIndex,
+                item.blockCharOffset,
+                activeSelection,
+                audioHighlight,
+                wordMemoryMap,
+                highlightLearningWords,
+                palette.highlightWord,
+                palette.accent
+            ) {
+                val needWordMem = highlightLearningWords && !item.isHeading && wordMemoryMap.isNotEmpty()
+                val hasActive = activeSelection != null && activeSelection.blockId == item.id
+                val hasAudio = audioHighlight != null && item.blockIndex >= 0 && audioHighlight.first == item.blockIndex
+                if (!needWordMem && !hasActive && !hasAudio) {
+                    item.annotated
+                } else {
+                    buildAnnotatedString {
+                        append(item.annotated)
+                        if (needWordMem) {
+                            val tokens = TextSelectionHelper.tokenize(item.rawText)
+                            for (tok in tokens) {
+                                if (tok.text.length < 3) continue
+                                var bestLevel: WordMemoryLevel? = null
+                                for (cand in EnglishLemmatizer.candidates(tok.text)) {
+                                    val lvl = wordMemoryMap[cand]
+                                    if (lvl != null) {
+                                        bestLevel = lvl
+                                        break
+                                    }
+                                }
+                                when (bestLevel) {
+                                    WordMemoryLevel.LEARNING -> addStyle(
+                                        SpanStyle(
+                                            background = palette.accent.copy(alpha = 0.14f),
+                                            textDecoration = TextDecoration.Underline
+                                        ),
+                                        tok.start.coerceIn(0, item.annotated.length),
+                                        tok.end.coerceIn(0, item.annotated.length)
+                                    )
+                                    WordMemoryLevel.LOOKED_UP -> {
+                                        if (tok.text.lowercase() !in SKIP_PASSIVE_LOOKUP_UNDERLINE) {
+                                            addStyle(
+                                                SpanStyle(
+                                                    background = palette.accent.copy(alpha = 0.06f),
+                                                    textDecoration = TextDecoration.Underline
+                                                ),
+                                                tok.start.coerceIn(0, item.annotated.length),
+                                                tok.end.coerceIn(0, item.annotated.length)
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                        if (hasAudio) {
+                            val relStart = (audioHighlight.second - item.blockCharOffset).coerceIn(0, item.annotated.length)
+                            val relEnd = (audioHighlight.third - item.blockCharOffset).coerceIn(relStart, item.annotated.length)
+                            if (relEnd > relStart) {
+                                addStyle(
+                                    SpanStyle(
+                                        background = palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.28f),
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    relStart,
+                                    relEnd
+                                )
+                            }
+                        }
+                        if (hasActive) {
+                            val s = activeSelection.highlightStart.coerceIn(0, item.annotated.length)
+                            val e = activeSelection.highlightEnd.coerceIn(s, item.annotated.length)
+                            if (e > s) {
+                                addStyle(SpanStyle(background = palette.highlightWord), s, e)
+                            }
+                        }
+                    }
+                }
+            }
+
+            var layoutResult by remember(item.id) { mutableStateOf<TextLayoutResult?>(null) }
+            var blockTopY by remember(item.id) { mutableFloatStateOf(0f) }
+
+            val canPeekParagraph = bilingualPeekMode && !item.isHeading && item.blockIndex >= 0
+            val isCurtainOpen = canPeekParagraph && (item.blockIndex in openCurtainBlocks)
+            val isEdited = item.blockIndex >= 0 && (item.blockIndex in editedBlockIndices)
+            val blockHighlight = if (!item.isHeading && item.blockIndex >= 0) chapterHighlights[item.blockIndex] else null
+            val hlMarker = blockHighlight?.let { HighlightMarkerColor.fromKey(it.colorKey) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = topDp, bottom = bottomDp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .then(
+                            if (hlMarker != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(hlMarker.fillColor(palette.isDark))
+                                    .padding(end = 6.dp, top = 3.dp, bottom = 3.dp)
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    if (hlMarker != null) {
+                        Box(
+                            modifier = Modifier
+                                .width(12.dp)
+                                .fillMaxHeight()
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenParagraphHighlight(item.blockIndex, item.rawText, item.chapterCharStart)
+                                },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.5.dp)
+                                    .fillMaxHeight()
+                                    .background(hlMarker.ribbonColor, RoundedCornerShape(2.dp))
+                            )
+                        }
+                    } else if (canPeekParagraph) {
+                        val railColor = when {
+                            isCurtainOpen -> palette.accent
+                            isEdited -> Color(0xFF2E8B57)
+                            !item.sourceText.isNullOrBlank() -> palette.accent.copy(alpha = 0.50f)
+                            else -> palette.secondaryText.copy(alpha = 0.25f)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(14.dp)
+                                .fillMaxHeight()
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleCurtain(item.blockIndex)
+                                },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(if (isCurtainOpen) 3.dp else 2.dp)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 3.dp)
+                                    .background(railColor, RoundedCornerShape(2.dp))
+                            )
+                        }
+                    } else if (item.isQuote) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(24.dp)
+                                .background(palette.accent.copy(alpha = 0.45f), RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+
+                    BasicText(
+                        text = displayAnnotated,
+                        style = item.textStyle,
+                        onTextLayout = { layoutResult = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .onGloballyPositioned { coords ->
+                                blockTopY = coords.positionInRoot().y
+                            }
+                            .pointerInput(item.id, isChromeVisible, oneTapTranslateActive, canPeekParagraph, item.blockIndex, viewportTopY, viewportHeightPx) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        if (isChromeVisible) {
+                                            onHideChrome()
+                                            return@detectTapGestures
+                                        }
+                                        val lr = layoutResult ?: return@detectTapGestures
+                                        val charIdx = lr.getOffsetForPosition(offset)
+                                        val yFrac = ((blockTopY + offset.y - viewportTopY) / viewportHeightPx.coerceAtLeast(1f))
+                                            .coerceIn(0f, 1f)
+                                        val noteRef = item.footnoteRefs.firstOrNull { charIdx in it.start..it.end }
+                                        if (noteRef?.refId != null) {
+                                            onFootnoteTapped(noteRef.refId)
+                                            return@detectTapGestures
+                                        }
+                                        if (oneTapTranslateActive) {
+                                            onWordTapped(item.id, item.rawText, charIdx, yFrac, item.sourceText)
+                                        } else {
+                                            onPlainAreaTap()
+                                        }
+                                    },
+                                    onLongPress = when {
+                                        canPeekParagraph && !isChromeVisible -> {
+                                            {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleCurtain(item.blockIndex)
+                                            }
+                                        }
+                                        !oneTapTranslateActive && !item.isHeading && item.blockIndex >= 0 && !isChromeVisible -> {
+                                            {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onOpenParagraphHighlight(item.blockIndex, item.rawText, item.chapterCharStart)
+                                            }
+                                        }
+                                        else -> null
+                                    }
+                                )
+                            }
+                            .pointerInput(item.id, isChromeVisible, oneTapTranslateActive, canPeekParagraph, viewportTopY, viewportHeightPx) {
+                                if (!oneTapTranslateActive || canPeekParagraph || isChromeVisible) return@pointerInput
+                                var dragStartOffset = 0
+                                var lastEndOffset = 0
+                                var dragYFrac = 0.4f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { pos ->
+                                        val lr = layoutResult ?: return@detectDragGesturesAfterLongPress
+                                        dragStartOffset = lr.getOffsetForPosition(pos)
+                                        lastEndOffset = dragStartOffset
+                                        dragYFrac = ((blockTopY + pos.y - viewportTopY) / viewportHeightPx.coerceAtLeast(1f))
+                                            .coerceIn(0f, 1f)
+                                        onWordTapped(item.id, item.rawText, dragStartOffset, dragYFrac, item.sourceText)
+                                    },
+                                    onDrag = { change, _ ->
+                                        val lr = layoutResult ?: return@detectDragGesturesAfterLongPress
+                                        val cur = lr.getOffsetForPosition(change.position)
+                                        if (cur != lastEndOffset) {
+                                            lastEndOffset = cur
+                                            onPhraseRangeSelected(item.id, item.rawText, dragStartOffset, cur, dragYFrac)
+                                        }
+                                    }
+                                )
+                            }
+                    )
+                }
+
+                // Margin Note badge directly under highlighted paragraph (tap to edit note or open Quote Card)
+                if (blockHighlight != null && hlMarker != null && blockHighlight.noteText.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 5.dp, start = 12.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable {
+                                onOpenParagraphHighlight(item.blockIndex, item.rawText, item.chapterCharStart)
+                            },
+                        shape = RoundedCornerShape(9.dp),
+                        color = palette.cardBg.copy(alpha = 0.85f),
+                        border = BorderStroke(0.75.dp, hlMarker.ribbonColor.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .size(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(hlMarker.ribbonColor)
+                            )
+                            Text(
+                                text = blockHighlight.noteText,
+                                fontSize = 12.5.sp,
+                                fontStyle = FontStyle.Italic,
+                                lineHeight = 17.5.sp,
+                                color = palette.secondaryText,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Press-to-Peek "Original Curtain" drawer directly beneath the paragraph
+                AnimatedVisibility(
+                    visible = isCurtainOpen,
+                    enter = expandVertically(
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                    ) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(110))
+                ) {
+                    OriginalCurtainCard(
+                        sourceText = item.sourceText,
+                        offlineTranslation = curtainOfflineTranslations[item.blockIndex],
+                        isTranslatingOffline = translatingCurtainBlock == item.blockIndex,
+                        isEdited = isEdited,
+                        palette = palette,
+                        onTranslateOffline = { onTranslateCurtainOffline(item.blockIndex, item.rawText) },
+                        onOpenRepair = { onOpenParagraphRepair(item.blockIndex, item.rawText, item.sourceText) },
+                        onClose = { onToggleCurtain(item.blockIndex) },
+                        modifier = Modifier.padding(top = 8.dp, start = if (canPeekParagraph) 14.dp else 0.dp)
+                    )
+                }
+
+                // Parallel Interlinear Subtitle mode (only when enabled in Peek mode & curtain not expanded)
+                if (canPeekParagraph && bilingualShowAllSubtitles && !isCurtainOpen && !item.sourceText.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, start = 14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onToggleCurtain(item.blockIndex) }
+                            .padding(vertical = 3.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = item.sourceText,
+                            fontFamily = LiterataFontFamily,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = palette.secondaryText.copy(alpha = 0.86f),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        is PageItem.ImageBlock -> {
+            val bitmap = remember(item.id) {
+                try {
+                    BitmapFactory.decodeByteArray(item.bytes, 0, item.bytes.size)?.asImageBitmap()
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (bitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = item.caption,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                }
+            }
+        }
+
+        is PageItem.DividerBlock -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                HorizontalDivider(
+                    modifier = Modifier.width(64.dp),
+                    color = palette.secondaryText.copy(alpha = 0.35f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BilingualPeekDockedStrip(
+    showAllSubtitles: Boolean,
+    palette: ReaderPalette,
+    onToggleSubtitles: () -> Unit,
+    onExitPeekMode: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = palette.cardBg,
+        border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.36f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Peek · Hold para or tap rail",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (showAllSubtitles) palette.accent.copy(alpha = 0.18f) else palette.background.copy(alpha = 0.7f),
+                border = BorderStroke(
+                    0.75.dp,
+                    if (showAllSubtitles) palette.accent else palette.cardBorder
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleSubtitles)
+            ) {
+                Text(
+                    text = if (showAllSubtitles) "Subtitles ON" else "Subtitles",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (showAllSubtitles) palette.accent else palette.secondaryText,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onExitPeekMode),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Exit Peek Mode",
+                    tint = palette.secondaryText,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OriginalCurtainCard(
+    sourceText: String?,
+    offlineTranslation: String?,
+    isTranslatingOffline: Boolean,
+    isEdited: Boolean,
+    palette: ReaderPalette,
+    onTranslateOffline: () -> Unit,
+    onOpenRepair: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = palette.cardBg,
+        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.34f)),
+        shadowElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .fillMaxHeight()
+                    .background(palette.accent)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (!sourceText.isNullOrBlank()) "ORIGINAL" else "PARAGRAPH PEEK",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = palette.accent
+                        )
+                        if (isEdited) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF2E8B57).copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "EDITED",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF2E8B57),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.accent.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenRepair)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Refine or Edit",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Refine / Edit",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accent
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onClose),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close curtain",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+
+                when {
+                    !sourceText.isNullOrBlank() -> {
+                        Text(
+                            text = sourceText,
+                            fontFamily = LiterataFontFamily,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 14.sp,
+                            lineHeight = 20.5.sp,
+                            color = palette.text.copy(alpha = 0.92f)
+                        )
+                    }
+                    !offlineTranslation.isNullOrBlank() -> {
+                        Text(
+                            text = offlineTranslation,
+                            fontFamily = LiterataFontFamily,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 14.sp,
+                            lineHeight = 20.5.sp,
+                            color = palette.text.copy(alpha = 0.90f)
+                        )
+                    }
+                    else -> {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.background.copy(alpha = 0.7f),
+                            border = BorderStroke(0.75.dp, palette.cardBorder),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isTranslatingOffline, onClick = onTranslateOffline)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isTranslatingOffline) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = palette.accent
+                                    )
+                                    Text(
+                                        text = "Translating paragraph...",
+                                        fontSize = 12.sp,
+                                        color = palette.secondaryText
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Translate,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Translate paragraph (Offline EN->RU)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.text
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NextInSeriesBanner(
+    nextBook: BookEntity,
+    palette: ReaderPalette,
+    onOpen: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = palette.cardBg,
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            val idxStr = nextBook.seriesIndex?.let {
+                if (it % 1f == 0f) " · #${it.toInt()}" else " · #$it"
+            }.orEmpty()
+            Text(
+                text = "NEXT IN SERIES$idxStr",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = nextBook.title,
+                fontFamily = LiterataFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                color = palette.text
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onOpen,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Open Next Book")
+            }
+        }
+    }
+}

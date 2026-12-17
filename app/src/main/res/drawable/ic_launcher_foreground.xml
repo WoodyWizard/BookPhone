@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cream book pages block -->
+    <path
+        android:fillColor="#F5EFE6"
+        android:pathData="M34,26 L70,26 C73.3,26 76,28.7 76,32 L76,78 C76,81.3 73.3,84 70,84 L34,84 C30.7,84 28,81.3 28,78 L28,32 C28,28.7 30.7,26 34,26 Z" />
+    <!-- Warm terracotta spine -->
+    <path
+        android:fillColor="#C46B43"
+        android:pathData="M34,26 L39,26 L39,84 L34,84 C30.7,84 28,81.3 28,78 L28,32 C28,28.7 30.7,26 34,26 Z" />
+    <!-- Subtle lines on cover -->
+    <path
+        android:fillColor="#241E1A"
+        android:fillAlpha="0.82"
+        android:pathData="M45,42 L68,42 L68,45.5 L45,45.5 Z" />
+    <path
+        android:fillColor="#241E1A"
+        android:fillAlpha="0.45"
+        android:pathData="M45,50 L62,50 L62,52.8 L45,52.8 Z" />
+    <!-- Terracotta bookmark ribbon -->
+    <path
+        android:fillColor="#C46B43"
+        android:pathData="M59,26 L67,26 L67,40 L63,36.5 L59,40 Z" />
+</vector>

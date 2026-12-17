@@ -52,7 +52,14 @@ object DialogueVoiceCaster {
         "answered", "answers", "called", "calls", "laughed", "laughs", "sighed", "sighs",
         "snapped", "snaps", "growled", "growls", "added", "adds", "continued", "continues",
         "demanded", "demands", "exclaimed", "exclaims", "spoke", "speaks", "told", "tells",
-        "yelled", "yells", "breathed", "breathes", "hissed", "hisses", "grinned", "smiled"
+        "yelled", "yells", "breathed", "breathes", "hissed", "hisses", "grinned", "smiled",
+        // Russian speech verbs
+        "сказал", "сказала", "говорит", "говорил", "говорила", "спросил", "спросила",
+        "ответил", "ответила", "прошептал", "прошептала", "шепнул", "шепнула",
+        "пробормотал", "пробормотала", "крикнул", "крикнула", "воскликнул", "воскликнула",
+        "добавил", "добавила", "продолжил", "продолжила", "возразил", "возразила",
+        "пояснил", "пояснила", "вздохнул", "вздохнула", "усмехнулся", "усмехнулась",
+        "рассмеялся", "рассмеялась", "бросил", "бросила", "произнёс", "произнес", "произнесла"
     )
 
     private val FEMALE_HINTS = setOf(
@@ -61,7 +68,14 @@ object DialogueVoiceCaster {
         "elena", "anna", "clara", "sarah", "emma", "sophie", "maria", "mary", "helena",
         "alice", "jane", "elizabeth", "kate", "katherine", "julia", "lucy", "claire",
         "olivia", "chloe", "hannah", "rachel", "rebecca", "laura", "lisa", "sophia",
-        "nina", "vera", "natasha", "olga", "irina", "svetlana", "katya", "sofia"
+        "nina", "vera", "natasha", "olga", "irina", "svetlana", "katya", "sofia",
+        // Russian female hints & feminine past-tense speech verbs
+        "она", "её", "ее", "женщина", "девушка", "девочка", "мать", "мама", "сестра", "дочь",
+        "жена", "королева", "принцесса", "бабушка", "елена", "анна", "мария", "наташа", "ольга",
+        "ирина", "светлана", "катя", "софья", "вера", "нина", "дарья", "татьяна",
+        "сказала", "спросила", "ответила", "прошептала", "шепнула", "пробормотала",
+        "крикнула", "воскликнула", "добавила", "продолжила", "возразила", "пояснила",
+        "вздохнула", "усмехнулась", "рассмеялась", "бросила", "произнесла", "говорила"
     )
 
     private val MALE_HINTS = setOf(
@@ -71,7 +85,14 @@ object DialogueVoiceCaster {
         "barry", "john", "james", "michael", "david", "peter", "paul", "mark", "luke",
         "thomas", "henry", "george", "william", "richard", "robert", "charles", "alex",
         "alexander", "daniel", "sam", "samuel", "jack", "harry", "arthur", "julian",
-        "victor", "ivan", "dmitry", "sergey", "nikolai", "andrei", "alexei", "boris"
+        "victor", "ivan", "dmitry", "sergey", "nikolai", "andrei", "alexei", "boris",
+        // Russian male hints & masculine past-tense speech verbs
+        "он", "его", "мужчина", "парень", "мальчик", "старик", "отец", "папа", "брат", "сын",
+        "муж", "король", "князь", "капитан", "доктор", "профессор", "инспектор", "незнакомец",
+        "иван", "дмитрий", "сергей", "николай", "андрей", "алексей", "борис", "виктор", "михаил", "пётр", "петр",
+        "сказал", "спросил", "ответил", "прошептал", "шепнул", "пробормотал",
+        "крикнул", "воскликнул", "добавил", "продолжил", "возразил", "пояснил",
+        "вздохнул", "усмехнулся", "рассмеялся", "бросил", "произнёс", "произнес", "говорил"
     )
 
     private val NON_NAME_WORDS = setOf(
@@ -79,10 +100,13 @@ object DialogueVoiceCaster {
         "before", "here", "where", "what", "which", "who", "but", "and", "for", "with",
         "from", "into", "over", "under", "still", "just", "only", "even", "now", "soon",
         "did", "does", "done", "someone", "nobody", "everyone", "stay", "look", "let", "wait",
-        "chapter", "part", "book", "prolog", "prologue", "epilogue"
+        "chapter", "part", "book", "prolog", "prologue", "epilogue",
+        "глава", "часть", "книга", "пролог", "эпилог", "тихо", "громко", "вдруг", "потом", "затем"
     )
 
     private val quoteSpanRegex = Regex("""["\u201C\u00AB]([^"\u201D\u00BB]{2,600})["\u201D\u00BB]""")
+    private val leadingDashDialogueRegex = Regex("""^\s*[\u2014\u2013\-]\s+""")
+    private val inlineDashSeparatorRegex = Regex("""\s+[\u2014\u2013]\s+""")
 
     /**
      * Splits a chapter block into alternating narration and quoted dialogue utterances,
@@ -98,7 +122,30 @@ object DialogueVoiceCaster {
         if (rawText.isBlank()) return emptyList<CastUtterance>() to previousDialogueSpeaker
 
         val matches = quoteSpanRegex.findAll(rawText).toList()
+        val knownSet = knownCharacterNames
+            .flatMap { name ->
+                val clean = name.trim()
+                val first = clean.substringBefore(' ').trim()
+                listOfNotNull(
+                    clean.takeIf { it.length >= 2 }?.lowercase(Locale.ROOT)?.let { it to clean },
+                    first.takeIf { it.length >= 3 }?.lowercase(Locale.ROOT)?.let { it to clean }
+                )
+            }
+            .toMap()
+
         if (matches.isEmpty()) {
+            // Check Russian / European dash-prefixed dialogue line (e.g. "— Привет, — сказала Елена.")
+            val leadDash = leadingDashDialogueRegex.find(rawText)
+            if (leadDash != null) {
+                return splitRussianDashDialogueBlock(
+                    chapterIndex = chapterIndex,
+                    blockIndex = blockIndex,
+                    rawText = rawText,
+                    contentStart = leadDash.range.last + 1,
+                    knownSet = knownSet,
+                    previousDialogueSpeaker = previousDialogueSpeaker
+                )
+            }
             val baseSegs = ImmersionAudioController.splitBlockIntoSentences(chapterIndex, blockIndex, rawText)
             val mapped = baseSegs.map { seg ->
                 CastUtterance(
@@ -114,17 +161,6 @@ object DialogueVoiceCaster {
             }
             return mapped to previousDialogueSpeaker
         }
-
-        val knownSet = knownCharacterNames
-            .flatMap { name ->
-                val clean = name.trim()
-                val first = clean.substringBefore(' ').trim()
-                listOfNotNull(
-                    clean.takeIf { it.length >= 2 }?.lowercase(Locale.ROOT)?.let { it to clean },
-                    first.takeIf { it.length >= 3 }?.lowercase(Locale.ROOT)?.let { it to clean }
-                )
-            }
-            .toMap()
 
         val result = mutableListOf<CastUtterance>()
         var cursor = 0
@@ -316,12 +352,12 @@ object DialogueVoiceCaster {
         extractAttributedSpeaker(afterCtx, knownCharacters)?.let { return it }
         extractAttributedSpeaker(beforeCtx, knownCharacters)?.let { return it }
 
-        // 2. Check for gendered pronouns right next to a speech verb ("she says", "he murmured", "the stranger murmured")
-        val nearAfter = afterCtx.take(45).lowercase(Locale.ROOT)
-        val nearBefore = beforeCtx.takeLast(45).lowercase(Locale.ROOT)
-        val afterWords = Regex("[a-z']+").findAll(nearAfter).map { it.value }.toList()
-        val beforeWords = Regex("[a-z']+").findAll(nearBefore).map { it.value }.toList()
-        val combinedNear = afterWords.take(6) + beforeWords.takeLast(6)
+        // 2. Check for gendered pronouns / speech verbs right next to the quote
+        val nearAfter = afterCtx.take(55).lowercase(Locale.ROOT)
+        val nearBefore = beforeCtx.takeLast(55).lowercase(Locale.ROOT)
+        val afterWords = Regex("[a-zа-яё']+").findAll(nearAfter).map { it.value }.toList()
+        val beforeWords = Regex("[a-zа-яё']+").findAll(nearBefore).map { it.value }.toList()
+        val combinedNear = afterWords.take(7) + beforeWords.takeLast(7)
 
         val hasSpeechVerb = combinedNear.any { it in SPEECH_VERBS }
         if (hasSpeechVerb || combinedNear.isNotEmpty()) {
@@ -351,8 +387,8 @@ object DialogueVoiceCaster {
         val trimmed = context.trim()
         if (trimmed.isEmpty()) return null
 
-        // Priority 1: Explicit speech verb attribution ("Elena murmured", "Captain Barry asked", "murmured Elena")
-        val words = Regex("[A-Za-z][A-Za-z'-]*").findAll(trimmed).map { it.value }.toList()
+        // Priority 1: Explicit speech verb attribution ("Elena murmured", "сказала Елена")
+        val words = Regex("[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'-]*").findAll(trimmed).map { it.value }.toList()
         for (i in words.indices) {
             val wLow = words[i].lowercase(Locale.ROOT)
             if (wLow in SPEECH_VERBS) {
@@ -390,7 +426,7 @@ object DialogueVoiceCaster {
         return null
     }
 
-    private fun inferGender(key: String, hintText: String): String {
+    fun inferGender(key: String, hintText: String): String {
         val tokens = Regex("[a-zа-яё]+").findAll(hintText.lowercase(Locale.ROOT)).map { it.value }.toList()
         val keyParts = key.split('_')
         if (key == SPEAKER_FEMALE_GENERIC || keyParts.any { it in FEMALE_HINTS } || tokens.any { it in FEMALE_HINTS }) {
@@ -399,11 +435,76 @@ object DialogueVoiceCaster {
         if (key == SPEAKER_MALE_GENERIC || keyParts.any { it in MALE_HINTS } || tokens.any { it in MALE_HINTS }) {
             return "M"
         }
-        // Simple English/Russian feminine name ending heuristic
         val first = keyParts.firstOrNull().orEmpty()
-        if (first.length >= 4 && (first.endsWith("a") || first.endsWith("ia") || first.endsWith("ina"))) {
+        if (first.length >= 4 && (first.endsWith("a") || first.endsWith("ia") || first.endsWith("ina") || first.endsWith("а") || first.endsWith("я"))) {
             return "F"
         }
         return "U"
+    }
+
+    /**
+     * Parses classic Russian dash-prefixed dialogue paragraphs:
+     *   "— Вы слышали звон? — тихо спросила Елена. — Кто-то отвечает с маяка."
+     * separating quoted speech turns from narrator attribution clauses cleanly.
+     */
+    private fun splitRussianDashDialogueBlock(
+        chapterIndex: Int,
+        blockIndex: Int,
+        rawText: String,
+        contentStart: Int,
+        knownSet: Map<String, String>,
+        previousDialogueSpeaker: Pair<String, String>?
+    ): Pair<List<CastUtterance>, Pair<String, String>?> {
+        val body = rawText.substring(contentStart)
+        val sepMatches = inlineDashSeparatorRegex.findAll(body).toList()
+        val spans = mutableListOf<IntRange>()
+        var s = 0
+        for (m in sepMatches) {
+            spans.add(s until m.range.first)
+            s = m.range.last + 1
+        }
+        if (s < body.length) spans.add(s until body.length)
+
+        // Identify which span (usually index 1) is narrator attribution (starts lowercase or contains speech verb)
+        var attributionSpanIdx = -1
+        for (i in 1 until spans.size) {
+            val part = body.substring(spans[i]).trim()
+            if (part.isEmpty()) continue
+            val lowWords = Regex("[a-zа-яё]+").findAll(part.lowercase(Locale.ROOT)).map { it.value }.toList()
+            val startsLower = part.first().isLowerCase()
+            val hasSpeechVerb = lowWords.take(5).any { it in SPEECH_VERBS }
+            if (startsLower || hasSpeechVerb) {
+                attributionSpanIdx = i
+                break
+            }
+        }
+
+        val attrCtx = if (attributionSpanIdx >= 0) body.substring(spans[attributionSpanIdx]) else ""
+        val inferred = inferSpeakerFromContext(attrCtx, "", knownSet, previousDialogueSpeaker)
+
+        val out = mutableListOf<CastUtterance>()
+        for ((idx, range) in spans.withIndex()) {
+            val rawPart = body.substring(range)
+            val trimmed = rawPart.trim()
+            if (trimmed.isEmpty() || !trimmed.any { it.isLetterOrDigit() }) continue
+            val absStart = contentStart + range.first + rawPart.indexOf(trimmed).coerceAtLeast(0)
+            val isNarratorPart = (idx == attributionSpanIdx)
+            val subSegs = ImmersionAudioController.splitBlockIntoSentences(chapterIndex, blockIndex, trimmed)
+            for (sub in subSegs) {
+                out.add(
+                    CastUtterance(
+                        chapterIndex = chapterIndex,
+                        blockIndex = blockIndex,
+                        startInBlock = absStart + sub.startInBlock,
+                        endInBlock = absStart + sub.endInBlock,
+                        text = sub.text,
+                        isDialogue = !isNarratorPart,
+                        speakerKey = if (isNarratorPart) SPEAKER_NARRATOR else inferred.first,
+                        speakerDisplayName = if (isNarratorPart) "Narrator" else inferred.second
+                    )
+                )
+            }
+        }
+        return out to inferred
     }
 }

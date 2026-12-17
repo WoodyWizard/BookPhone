@@ -9,6 +9,7 @@ class TtsSpeaker(context: Context) {
     @Volatile
     private var ready = false
     private var tts: TextToSpeech? = null
+    private var currentLocale: Locale = Locale.US
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -20,7 +21,20 @@ class TtsSpeaker(context: Context) {
     }
 
     fun speakEnglish(text: String) {
+        speakAuto(text)
+    }
+
+    fun speakAuto(text: String) {
         if (!ready || text.isBlank()) return
+        val targetLocale = if (RussianLemmatizer.isCyrillicWord(text)) {
+            Locale.forLanguageTag("ru-RU")
+        } else {
+            Locale.US
+        }
+        if (targetLocale != currentLocale) {
+            runCatching { tts?.setLanguage(targetLocale) }
+            currentLocale = targetLocale
+        }
         tts?.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "bp_${System.nanoTime()}")
     }
 

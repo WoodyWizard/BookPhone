@@ -182,4 +182,96 @@ object AudioStreamProcessor {
     fun optimalKokoroThreads(availableCores: Int): Int {
         return availableCores.coerceIn(2, 4)
     }
+
+    data class DecodedWavPcm(
+        val samples: FloatArray,
+        val sampleRate: Int
+    )
+
+    /**
+     * Parses a standard RIFF/WAVE 16-bit PCM file produced by Android TextToSpeech.synthesizeToFile()
+     * into normalized mono float [-1, 1] samples so System TTS (Google, RHVoice, MultiTTS) can flow
+     * through the exact same lossless RMS silence trimmer and single persistent AudioTrack pipeline.
+     */
+    fun parseWavToFloatPcm(wavBytes: ByteArray): DecodedWavPcm? {
+        if (wavBytes.size < 44) return null
+        if (wavBytes[0].toInt() != 'R'.code || wavBytes[1].toInt() != 'I'.code ||
+            wavBytes[2].toInt() != 'F'.code || wavBytes[3].toInt() != 'F'.code
+        ) return null
+        if (wavBytes[8].toInt() != 'W'.code || wavBytes[9].toInt() != 'A'.code ||
+            wavBytes[10].toInt() != 'V'.code || wavBytes[11].toInt() != 'E'.code
+        ) return null
+
+        fun readU16Le(off: Int): Int =
+            (wavBytes[off].toInt() and 0xFF) or ((wavBytes[off + 1].toInt() and 0xFF) shl 8)
+
+        fun readU32Le(off: Int): Int =
+            (wavBytes[off].toInt() and 0xFF) or
+                ((wavBytes[off + 1].toInt() and 0xFF) shl 8) or
+                ((wavBytes[off + 2].toInt() and 0xFF) shl 16) or
+                ((wavBytes[off + 3].toInt() and 0xFF) shl 24)
+
+        var audioFormat = 1
+        var channels = 1
+        var sampleRate = 22050
+        var bitsPerSample = 16
+        var dataOffset = -1
+        var dataLength = 0
+
+        var pos = 12
+        while (pos + 8 <= wavBytes.size) {
+            val id0 = wavBytes[pos].toInt().toChar()
+            val id1 = wavBytes[pos + 1].toInt().toChar()
+            val id2 = wavBytes[pos + 2].toInt().toChar()
+            val id3 = wavBytes[pos + 3].toInt().toChar()
+            val chunkSize = readU32Le(pos + 4).coerceAtLeast(0)
+            val chunkDataStart = pos + 8
+            if (id0 == 'f' && id1 == 'm' && id2 == 't' && id3 == ' ' && chunkDataStart + 16 <= wavBytes.size) {
+                audioFormat = readU16Le(chunkDataStart)
+                channels = readU16Le(chunkDataStart + 2).coerceAtLeast(1)
+                sampleRate = readU32Le(chunkDataStart + 4).coerceIn(8000, 96000)
+                bitsPerSample = readU16Le(chunkDataStart + 14)
+            } else if (id0 == 'd' && id1 == 'a' && id2 == 't' && id3 == 'a') {
+                dataOffset = chunkDataStart
+                dataLength = minOf(chunkSize, wavBytes.size - chunkDataStart).coerceAtLeast(0)
+                break
+            }
+            val step = chunkSize + (chunkSize and 1)
+            if (step < 0) break
+            pos = chunkDataStart + step
+        }
+
+        if (audioFormat != 1 || bitsPerSample != 16 || dataOffset < 0 || dataLength < 2) {
+            return null
+        }
+
+        val bytesPerFrame = channels * 2
+        val frameCount = dataLength / bytesPerFrame
+        if (frameCount <= 0) return null
+
+        val out = FloatArray(frameCount)
+        var readPos = dataOffset
+        if (channels == 1) {
+            for (i in 0 until frameCount) {
+                val lo = wavBytes[readPos].toInt() and 0xFF
+                val hi = wavBytes[readPos + 1].toInt()
+                val s = ((hi shl 8) or lo).toShort()
+                out[i] = (s / 32768f).coerceIn(-1f, 1f)
+                readPos += 2
+            }
+        } else {
+            for (i in 0 until frameCount) {
+                var sum = 0f
+                for (c in 0 until channels) {
+                    val lo = wavBytes[readPos].toInt() and 0xFF
+                    val hi = wavBytes[readPos + 1].toInt()
+                    val s = ((hi shl 8) or lo).toShort()
+                    sum += s / 32768f
+                    readPos += 2
+                }
+                out[i] = (sum / channels.toFloat()).coerceIn(-1f, 1f)
+            }
+        }
+        return DecodedWavPcm(out, sampleRate)
+    }
 }

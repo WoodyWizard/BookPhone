@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.bookphone.app.BookPhoneApplication
 import com.bookphone.app.data.audio.AudioPlaybackState
 import com.bookphone.app.data.audio.KokoroModelState
+import com.bookphone.app.data.audio.RussianPiperPackState
 import com.bookphone.app.data.companion.CompanionDigestProgress
 import com.bookphone.app.data.companion.MysteryItem
 import com.bookphone.app.data.companion.RecapLanguage
@@ -166,6 +167,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val paragraphRepairService = app.paragraphRepairService
     private val spoilerFreeCompanion = app.spoilerFreeCompanion
     val kokoroModelManager = app.kokoroModelManager
+    val russianPiperModelManager = app.russianPiperModelManager
     val immersionAudio = app.immersionAudioController
     val preferences = app.preferences
     val aiConfigPreferences = app.aiConfigPreferences
@@ -175,6 +177,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val mlKitModelState: StateFlow<MlKitModelState> = translationEngine.mlKitModelState
     val audioState: StateFlow<AudioPlaybackState> = immersionAudio.state
     val kokoroState: StateFlow<KokoroModelState> = kokoroModelManager.state
+    val russianPiperState: StateFlow<RussianPiperPackState> = russianPiperModelManager.state
 
     val wordMemoryMap: StateFlow<Map<String, WordMemoryLevel>> = combine(
         englishLearningDao.observeAllWordLookups(),

@@ -13,6 +13,7 @@ import com.bookphone.app.data.db.BookPhoneDatabase
 import com.bookphone.app.data.db.CharacterVoiceCastEntity
 import com.bookphone.app.data.db.LoreEntity
 import com.bookphone.app.data.db.ReadingStatus
+import com.bookphone.app.data.parser.BookChapter
 import com.bookphone.app.data.parser.BookDocument
 import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.prefs.ReaderPreferences
@@ -22,6 +23,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +39,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,9 +48,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 enum class ImmersionEngineMode(val label: String, val subtitle: String) {
-    AUTO("Auto", "Uses Kokoro-82M neural voice when downloaded, instant Android TTS otherwise"),
-    KOKORO("Kokoro-82M", "100% offline studio-grade neural English voices (98 MB download)"),
-    ANDROID_TTS("System TTS", "Zero-download instant narration for English & Russian")
+    AUTO("Auto", "Kokoro-82M (EN) or Piper Neural (RU) when downloaded, gapless System TTS otherwise"),
+    KOKORO("Neural", "100% offline Kokoro-82M (EN) & Piper VITS FP16 (RU) voices"),
+    ANDROID_TTS("System TTS", "Zero-download gapless narration via Android TTS (Google / RHVoice / MultiTTS)")
 }
 
 data class SentenceSegment(
@@ -65,6 +69,7 @@ data class AudioPlaybackState(
     val isPlaying: Boolean = false,
     val isSynthesizing: Boolean = false,
     val bookId: Long = -1L,
+    val bookLanguage: String = "en",
     val bookTitle: String = "",
     val bookAuthor: String = "",
     val chapterTitle: String = "",
@@ -81,6 +86,7 @@ data class AudioPlaybackState(
     val engineMode: ImmersionEngineMode = ImmersionEngineMode.AUTO,
     val activeEngineLabel: String = "System TTS",
     val kokoroVoice: KokoroVoice = KokoroVoice.AF_BELLA,
+    val russianPiperVoice: RussianPiperVoice = RussianPiperVoice.IRINA,
     val vocabAwarePacing: Boolean = true,
     val multiVoiceCasting: Boolean = true,
     val isDialogueTurn: Boolean = false,
@@ -91,21 +97,19 @@ data class AudioPlaybackState(
 )
 
 /**
- * Dual-backend Offline Immersion Reading controller (v2.4.0 Gapless + Screen-Off Engine):
- * 1. Kokoro-82M int8 ONNX via sherpa-onnx (11 US/UK neural voices, Multi-Voice dialogue casting):
- *    - Single persistent 24 kHz 16-bit PCM AudioTrack (zero HAL open/close latency between sentences)
- *    - 3-sentence-ahead producer-consumer Channel pipeline with cross-chapter lookahead
- *    - Lossless amplitude-envelope silence trimming + 6 ms C1 cosine anti-click ramp + natural
- *      context-aware literary breath pauses (zero audio quality loss!)
- *    - Frame-locked karaoke sync via AudioTrack.playbackHeadPosition
- * 2. Built-in Android TextToSpeech with UtteranceProgressListener.onRangeStart() word-by-word karaoke
- * 3. Full Android background playback support: AudioFocus (transient pause/resume & ducking),
- *    ForegroundService + MediaSession + Partial WakeLock lifecycle coordination, and periodic
- *    background reading-progress persistence across chapters while screen is off.
+ * Unified Offline Immersion Reading controller (v2.5.0 EN + RU Gapless + Screen-Off Engine):
+ *  1. English Offline Neural: Kokoro-82M int8 ONNX (11 US/UK voices, Multi-Voice casting, 24 kHz)
+ *  2. Russian Offline Neural: Piper VITS FP16 ONNX (Irina, Ruslan, Denis, Dmitri, 22.05 kHz,
+ *     with 97,500-word Russian 'ё' restoration, number/abbreviation expansion, and Russian dash-dialogue Multi-Voice)
+ *  3. Gapless System TTS: synthesizes 3 sentences ahead via TextToSpeech.synthesizeToFile() and feeds
+ *     decoded WAV PCM into the EXACT same lossless RMS silence trimmer & single persistent AudioTrack!
+ *     (Graceful fallback to direct tts.speak() if an OEM TTS engine refuses file synthesis.)
+ *  4. Full screen-off playback: ImmersionAudioService + MediaSessionCompat + PARTIAL_WAKE_LOCK + AudioFocus.
  */
 class ImmersionAudioController(
     private val context: Context,
     private val kokoroManager: KokoroModelManager,
+    private val russianPiperManager: RussianPiperModelManager,
     private val database: BookPhoneDatabase,
     private val preferences: ReaderPreferences,
     private val appScope: CoroutineScope
@@ -132,11 +136,13 @@ class ImmersionAudioController(
     private var playbackJob: Job? = null
 
     private var offlineTts: OfflineTts? = null
+    private val piperTtsCache = LinkedHashMap<RussianPiperVoice, OfflineTts>(4, 0.75f, true)
     private val ttsLock = Any()
 
     private var androidTts: TextToSpeech? = null
     private val androidTtsReady = AtomicBoolean(false)
     private var androidTtsInitDeferred: CompletableDeferred<Boolean>? = null
+    private val androidTtsLock = Any()
 
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
@@ -182,7 +188,13 @@ class ImmersionAudioController(
         }
     }
 
-    private data class PreparedKokoroItem(
+    private enum class ResolvedBackend {
+        KOKORO_EN,
+        PIPER_RU,
+        SYSTEM_TTS_GAPLESS
+    }
+
+    private data class PreparedAudioItem(
         val chapterIndex: Int,
         val segmentIndex: Int,
         val chapterTitle: String,
@@ -203,7 +215,7 @@ class ImmersionAudioController(
         val startFrame: Long,
         val speechEndFrame: Long,
         val totalEndFrame: Long,
-        val item: PreparedKokoroItem
+        val item: PreparedAudioItem
     )
 
     fun prepareCastForBook(bookId: Long, loreEntities: List<LoreEntity>) {
@@ -248,6 +260,7 @@ class ImmersionAudioController(
                 .map { it.canonicalName }
         }
         val multiVoice = _state.value.multiVoiceCasting
+        val detectedLang = detectEffectiveBookLanguage(document)
 
         val safeCh = chapterIndex.coerceIn(0, (document.chapters.size - 1).coerceAtLeast(0))
         chapterSegments = buildChapterSegments(
@@ -265,7 +278,6 @@ class ImmersionAudioController(
             return
         }
 
-        // Refresh saved & auto-detected character cast and book metadata from Room asynchronously
         if (bookId > 0L) {
             appScope.launch(Dispatchers.IO) {
                 if (bookTitle.isBlank() || coverPath == null) {
@@ -320,15 +332,21 @@ class ImmersionAudioController(
         val chapterTitle = document.chapters.getOrNull(safeCh)?.title.orEmpty()
             .ifBlank { "Chapter ${safeCh + 1}" }
 
+        // Auto-select a downloaded Russian voice if current preferred Russian voice isn't installed yet
+        val activeRuVoice = russianPiperManager.firstReadyVoice(_state.value.russianPiperVoice)
+            ?: _state.value.russianPiperVoice
+
         _state.value = _state.value.copy(
             isActive = true,
             isPlaying = true,
             bookId = bookId,
+            bookLanguage = detectedLang,
             bookTitle = resolvedTitle,
             bookAuthor = resolvedAuthor,
             chapterTitle = chapterTitle,
             coverPath = coverPath,
             chapterIndex = safeCh,
+            russianPiperVoice = activeRuVoice,
             bufferedAheadCount = 0,
             statusError = null
         )
@@ -351,9 +369,6 @@ class ImmersionAudioController(
         }
     }
 
-    /**
-     * Resumes playback cleanly when triggered from lock-screen MediaSession or Bluetooth earbuds.
-     */
     fun resumeFromExternal() {
         val st = _state.value
         if (!st.isActive || st.isPlaying) return
@@ -364,10 +379,6 @@ class ImmersionAudioController(
         launchPlaybackLoop()
     }
 
-    /**
-     * Pauses playback cleanly due to headphone disconnect (ACTION_AUDIO_BECOMING_NOISY) or
-     * explicit lock-screen / MediaSession pause button.
-     */
     fun pauseFromSystemEvent(reason: String) {
         if (!_state.value.isActive) return
         android.util.Log.i("BookPhoneKokoro", "Pausing playback: $reason")
@@ -388,7 +399,6 @@ class ImmersionAudioController(
     fun resumeAfterLookup() {
         if (pausedByLookup && _state.value.isActive && !_state.value.isPlaying) {
             pausedByLookup = false
-            // Stay on the exact same segmentCursor so the interrupted sentence replays cleanly from its start
             _state.value = _state.value.copy(isPlaying = true)
             ImmersionAudioService.start(context)
             launchPlaybackLoop()
@@ -486,6 +496,23 @@ class ImmersionAudioController(
         if (wasPlaying) {
             stopCurrentPlaybackJobs()
             launchPlaybackLoop()
+        }
+    }
+
+    fun setRussianPiperVoice(voice: RussianPiperVoice) {
+        val wasPlaying = _state.value.isPlaying
+        _state.value = _state.value.copy(russianPiperVoice = voice)
+        if (wasPlaying && _state.value.bookLanguage.equals("ru", ignoreCase = true)) {
+            stopCurrentPlaybackJobs()
+            launchPlaybackLoop()
+        }
+    }
+
+    fun releaseRussianPiperVoice(voice: RussianPiperVoice) {
+        synchronized(ttsLock) {
+            piperTtsCache.remove(voice)?.let { inst ->
+                runCatching { inst.release() }
+            }
         }
     }
 
@@ -595,6 +622,8 @@ class ImmersionAudioController(
         synchronized(ttsLock) {
             runCatching { offlineTts?.release() }
             offlineTts = null
+            piperTtsCache.values.forEach { runCatching { it.release() } }
+            piperTtsCache.clear()
         }
         runCatching {
             androidTts?.stop()
@@ -716,10 +745,7 @@ class ImmersionAudioController(
         }
     }
 
-    private fun computeBlockCharOffset(
-        chapter: com.bookphone.app.data.parser.BookChapter,
-        targetBlockIndex: Int
-    ): Int {
+    private fun computeBlockCharOffset(chapter: BookChapter, targetBlockIndex: Int): Int {
         var acc = 0
         val limit = targetBlockIndex.coerceIn(0, chapter.blocks.size)
         for (i in 0 until limit) {
@@ -735,6 +761,44 @@ class ImmersionAudioController(
         return acc
     }
 
+    private fun detectEffectiveBookLanguage(doc: BookDocument): String {
+        if (doc.language.equals("ru", ignoreCase = true)) return "ru"
+        if (doc.language.equals("en", ignoreCase = true)) return "en"
+        // Inspect first text blocks if metadata language was "unknown"
+        val sample = doc.chapters.asSequence()
+            .flatMap { it.blocks.asSequence() }
+            .mapNotNull { blk ->
+                when (blk) {
+                    is DocBlock.Paragraph -> blk.text
+                    is DocBlock.Heading -> blk.text
+                    is DocBlock.Quote -> blk.text
+                    else -> null
+                }
+            }
+            .take(6)
+            .joinToString(" ")
+        val cyr = sample.count { it in '\u0400'..'\u04FF' }
+        val lat = sample.count { it in 'A'..'Z' || it in 'a'..'z' }
+        return if (cyr > lat) "ru" else "en"
+    }
+
+    private fun selectBackend(mode: ImmersionEngineMode, bookLang: String): ResolvedBackend {
+        val isRu = bookLang.equals("ru", ignoreCase = true)
+        if (mode == ImmersionEngineMode.ANDROID_TTS) return ResolvedBackend.SYSTEM_TTS_GAPLESS
+        if (isRu) {
+            return if (russianPiperManager.anyVoiceReady()) {
+                ResolvedBackend.PIPER_RU
+            } else {
+                ResolvedBackend.SYSTEM_TTS_GAPLESS
+            }
+        }
+        return if (kokoroManager.isReady()) {
+            ResolvedBackend.KOKORO_EN
+        } else {
+            ResolvedBackend.SYSTEM_TTS_GAPLESS
+        }
+    }
+
     private fun launchPlaybackLoop() {
         stopCurrentPlaybackJobs()
         if (!requestAudioFocus()) {
@@ -748,15 +812,12 @@ class ImmersionAudioController(
         playbackJob = appScope.launch(Dispatchers.Default) {
             try {
                 val doc = currentDoc ?: return@launch
-                val useKokoro = shouldUseKokoro(_state.value.engineMode, doc.language)
-                if (useKokoro) {
-                    val ranKokoro = runGaplessKokoroStream(doc)
-                    if (!ranKokoro) {
-                        coroutineContext.ensureActive()
-                        runAndroidTtsLoop(doc)
-                    }
-                } else {
-                    runAndroidTtsLoop(doc)
+                val lang = _state.value.bookLanguage.ifBlank { detectEffectiveBookLanguage(doc) }
+                val backend = selectBackend(_state.value.engineMode, lang)
+                val ranGapless = runUnifiedGaplessStream(doc, lang, backend)
+                if (!ranGapless) {
+                    coroutineContext.ensureActive()
+                    runAndroidTtsFallbackLoop(doc, lang)
                 }
             } catch (_: CancellationException) {
                 // Cleanly paused, skipped, or stopped
@@ -773,18 +834,38 @@ class ImmersionAudioController(
     }
 
     /**
-     * Gapless 24 kHz Kokoro-82M streaming engine:
-     *  - Producer coroutine stays up to 3 sentences ahead (including seamless cross-chapter lookahead),
-     *    synthesizing + trimming near-zero padding with cosine anti-click edges + computing natural
-     *    literary breath silence.
-     *  - Consumer opens ONE single persistent AudioTrack (MODE_STREAM) for the entire playback
-     *    session and streams trimmed speech + natural breath continuously with zero HAL reopen gaps.
-     *  - Frame-locked karaoke tracker reads AudioTrack.playbackHeadPosition every 30 ms to keep word
-     *    highlighting, segmentCursor, chapter auto-advance, and Room reading progress 100% locked
-     *    to the exact audible word leaving the speaker.
+     * Unified gapless 3-ahead streaming engine shared by:
+     *  - English Kokoro-82M (24 kHz)
+     *  - Russian Piper VITS FP16 (22.05 kHz, with 97k 'ё' restoration & Russian Multi-Voice)
+     *  - Gapless Android System TTS (renders WAV via synthesizeToFile() -> 5 ms RMS trim -> persistent AudioTrack!)
+     *
+     * Returns false ONLY if the selected backend cannot initialize (e.g., OEM System TTS refuses
+     * synthesizeToFile on the first sentence), allowing an immediate seamless fallback to tts.speak().
      */
-    private suspend fun runGaplessKokoroStream(doc: BookDocument): Boolean {
-        val tts = ensureKokoroInstance() ?: return false
+    private suspend fun runUnifiedGaplessStream(
+        doc: BookDocument,
+        bookLang: String,
+        backend: ResolvedBackend
+    ): Boolean {
+        val isRussian = bookLang.equals("ru", ignoreCase = true)
+        if (isRussian) {
+            RussianTextNormalizer.warmUp(context)
+        }
+
+        val kokoroTts: OfflineTts? = if (backend == ResolvedBackend.KOKORO_EN) {
+            ensureKokoroInstance() ?: return false
+        } else null
+
+        if (backend == ResolvedBackend.PIPER_RU) {
+            val baseVoice = russianPiperManager.firstReadyVoice(_state.value.russianPiperVoice) ?: return false
+            ensureRussianPiperInstance(baseVoice) ?: return false
+        }
+
+        if (backend == ResolvedBackend.SYSTEM_TTS_GAPLESS) {
+            val ready = ensureAndroidTts()
+            if (!ready || androidTts == null) return false
+        }
+
         val chapterCache = HashMap<Int, List<SentenceSegment>>()
         val startCh = _state.value.chapterIndex.coerceIn(0, (doc.chapters.size - 1).coerceAtLeast(0))
         chapterCache[startCh] = chapterSegments
@@ -812,15 +893,19 @@ class ImmersionAudioController(
             return null
         }
 
+        var fallbackRequested = false
+
         coroutineScope {
-            val preparedChannel = Channel<PreparedKokoroItem>(capacity = 3)
+            val preparedChannel = Channel<PreparedAudioItem>(capacity = 3)
             val bufferedCounter = AtomicInteger(0)
 
-            // Producer: stays up to 3 sentences ahead, even across chapter boundaries
+            // Producer: stays up to 3 sentences ahead, including cross-chapter lookahead
             val producerJob = launch(Dispatchers.Default) {
                 try {
                     var prodCh = startCh
                     var prodIdx = segmentCursor
+                    var producedAny = false
+
                     while (isActive && prodCh < doc.chapters.size) {
                         val segs = getCachedSegments(prodCh)
                         if (prodIdx >= segs.size) {
@@ -840,54 +925,127 @@ class ImmersionAudioController(
                             prodCh = doc.chapters.size
                         }
 
-                        val normText = normalizeTextForKokoro(seg.text)
+                        val normText = if (isRussian) {
+                            RussianTextNormalizer.normalizeForSpeech(seg.text, context)
+                        } else {
+                            normalizeTextForKokoro(seg.text)
+                        }
                         if (normText.isBlank()) continue
 
                         val stNow = _state.value
                         val pacing = computeVocabAwarePacing(
                             sentence = seg.text,
                             baseSpeed = stNow.baseSpeed,
-                            enabled = stNow.vocabAwarePacing && doc.language.equals("en", true),
+                            enabled = stNow.vocabAwarePacing && !isRussian,
                             wordMemoryMap = currentWordMemoryProvider()
                         )
-                        val resolvedVoice = if (stNow.multiVoiceCasting && seg.isDialogue) {
-                            DialogueVoiceCaster.resolveVoice(
-                                speakerKey = seg.speakerKey,
-                                speakerDisplayName = seg.speakerDisplayName,
-                                narratorVoice = stNow.kokoroVoice,
-                                savedCast = savedCastMap
-                            )
-                        } else {
-                            stNow.kokoroVoice
-                        }
                         val isDialogueNow = stNow.multiVoiceCasting && seg.isDialogue
-                        val engineLabel = "Kokoro · ${resolvedVoice.shortTag}"
                         val chapterTitle = doc.chapters.getOrNull(seg.chapterIndex)?.title.orEmpty()
                             .ifBlank { "Chapter ${seg.chapterIndex + 1}" }
 
                         val synthStart = System.currentTimeMillis()
-                        val audio = runCatching {
-                            synchronized(ttsLock) {
-                                tts.generate(
+                        var rawSamples: FloatArray? = null
+                        var sampleRate = 24000
+                        var engineLabel = ""
+                        var voiceLogTag = ""
+
+                        when (backend) {
+                            ResolvedBackend.KOKORO_EN -> {
+                                val resolvedVoice = if (isDialogueNow) {
+                                    DialogueVoiceCaster.resolveVoice(
+                                        speakerKey = seg.speakerKey,
+                                        speakerDisplayName = seg.speakerDisplayName,
+                                        narratorVoice = stNow.kokoroVoice,
+                                        savedCast = savedCastMap
+                                    )
+                                } else {
+                                    stNow.kokoroVoice
+                                }
+                                engineLabel = "Kokoro · ${resolvedVoice.shortTag}"
+                                voiceLogTag = "kokoro-sid=${resolvedVoice.sid}"
+                                val audio = runCatching {
+                                    synchronized(ttsLock) {
+                                        kokoroTts!!.generate(
+                                            text = normText,
+                                            sid = resolvedVoice.sid,
+                                            speed = pacing.effectiveSpeed
+                                        )
+                                    }
+                                }.getOrNull()
+                                if (audio != null && audio.samples.isNotEmpty()) {
+                                    rawSamples = audio.samples
+                                    sampleRate = audio.sampleRate.coerceAtLeast(8000)
+                                }
+                            }
+
+                            ResolvedBackend.PIPER_RU -> {
+                                val baseRuVoice = russianPiperManager.firstReadyVoice(stNow.russianPiperVoice)
+                                    ?: RussianPiperVoice.IRINA
+                                val chosenRuVoice = if (isDialogueNow) {
+                                    val gender = DialogueVoiceCaster.inferGender(seg.speakerKey, seg.speakerDisplayName)
+                                    val preferFemale = when (gender) {
+                                        "F" -> true
+                                        "M" -> false
+                                        else -> null
+                                    }
+                                    russianPiperManager.resolveDialogueVoice(baseRuVoice, preferFemale)
+                                } else {
+                                    baseRuVoice
+                                }
+                                engineLabel = "Piper · ${chosenRuVoice.shortTag}"
+                                voiceLogTag = "piper=${chosenRuVoice.displayName}"
+                                val piper = ensureRussianPiperInstance(chosenRuVoice)
+                                val audio = if (piper != null) {
+                                    runCatching {
+                                        synchronized(ttsLock) {
+                                            piper.generate(
+                                                text = normText,
+                                                sid = 0,
+                                                speed = pacing.effectiveSpeed
+                                            )
+                                        }
+                                    }.getOrNull()
+                                } else null
+                                if (audio != null && audio.samples.isNotEmpty()) {
+                                    rawSamples = audio.samples
+                                    sampleRate = audio.sampleRate.coerceAtLeast(8000)
+                                }
+                            }
+
+                            ResolvedBackend.SYSTEM_TTS_GAPLESS -> {
+                                engineLabel = if (isRussian) "System TTS (RU · Gapless)" else "System TTS (Gapless)"
+                                voiceLogTag = "sys-wav-${bookLang}"
+                                val decoded = synthesizeAndroidTtsToFloatPcm(
                                     text = normText,
-                                    sid = resolvedVoice.sid,
+                                    bookLanguage = bookLang,
+                                    accent = stNow.kokoroVoice.accent,
                                     speed = pacing.effectiveSpeed
                                 )
+                                if (decoded != null && decoded.samples.isNotEmpty()) {
+                                    rawSamples = decoded.samples
+                                    sampleRate = decoded.sampleRate
+                                } else if (!producedAny) {
+                                    // OEM System TTS doesn't support synthesizeToFile cleanly -> fallback immediately
+                                    fallbackRequested = true
+                                    break
+                                }
                             }
-                        }.getOrNull()
+                        }
+
                         val synthElapsed = System.currentTimeMillis() - synthStart
                         coroutineContext.ensureActive()
 
-                        if (audio == null || audio.samples.isEmpty()) {
+                        val samples = rawSamples
+                        if (samples == null || samples.isEmpty()) {
                             preparedChannel.send(
-                                PreparedKokoroItem(
+                                PreparedAudioItem(
                                     chapterIndex = seg.chapterIndex,
                                     segmentIndex = curIdx,
                                     chapterTitle = chapterTitle,
                                     seg = seg,
                                     pcm16 = ShortArray(0),
                                     breathPcm = ShortArray(0),
-                                    sampleRate = 24000,
+                                    sampleRate = sampleRate,
                                     wordTimings = emptyList(),
                                     pacing = pacing,
                                     engineLabel = engineLabel,
@@ -899,34 +1057,34 @@ class ImmersionAudioController(
                             continue
                         }
 
-                        val sr = audio.sampleRate.coerceAtLeast(8000)
                         val trimmed = AudioStreamProcessor.trimSilenceAndConvertToPcm16(
-                            samples = audio.samples,
-                            sampleRate = sr
+                            samples = samples,
+                            sampleRate = sampleRate
                         )
                         if (trimmed.pcm16.isEmpty()) continue
 
+                        producedAny = true
                         val breathMs = AudioStreamProcessor.computeNaturalBreathMs(seg, nextSeg)
-                        val breathPcm = AudioStreamProcessor.silencePcm(sr, breathMs)
+                        val breathPcm = AudioStreamProcessor.silencePcm(sampleRate, breathMs)
                         val wordTimings = computeWeightedWordTimeline(seg)
                         val aheadNow = bufferedCounter.incrementAndGet()
 
                         android.util.Log.i(
                             "BookPhoneKokoro",
-                            "Gapless synth ch=${seg.chapterIndex} seg=$curIdx sid=${resolvedVoice.sid} " +
+                            "Gapless synth ch=${seg.chapterIndex} seg=$curIdx $voiceLogTag sr=$sampleRate " +
                                 "rawMs=${trimmed.rawDurationMs} trimmedMs=${trimmed.trimmedDurationMs} " +
                                 "(saved=${trimmed.totalTrimmedMs}ms) breathMs=$breathMs synthMs=$synthElapsed bufferedAhead=$aheadNow"
                         )
 
                         preparedChannel.send(
-                            PreparedKokoroItem(
+                            PreparedAudioItem(
                                 chapterIndex = seg.chapterIndex,
                                 segmentIndex = curIdx,
                                 chapterTitle = chapterTitle,
                                 seg = seg,
                                 pcm16 = trimmed.pcm16,
                                 breathPcm = breathPcm,
-                                sampleRate = sr,
+                                sampleRate = sampleRate,
                                 wordTimings = wordTimings,
                                 pacing = pacing,
                                 engineLabel = engineLabel,
@@ -940,7 +1098,6 @@ class ImmersionAudioController(
                 }
             }
 
-            // Show subtle synthesizing spinner only while waiting for the very first segment
             _state.value = _state.value.copy(isSynthesizing = true)
 
             var track: AudioTrack? = null
@@ -959,7 +1116,6 @@ class ImmersionAudioController(
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(4096)
-                // ~500 ms ring buffer (at 24 kHz PCM16: 24,000 bytes = 12,000 frames) prevents screen-off underruns
                 val bufferBytes = maxOf(minBuf * 3, sampleRate)
                 val built = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -983,7 +1139,7 @@ class ImmersionAudioController(
                 built.play()
                 android.util.Log.i(
                     "BookPhoneKokoro",
-                    "Opened SINGLE persistent AudioTrack @ ${sampleRate}Hz (bufferBytes=$bufferBytes, minBuf=$minBuf)"
+                    "Opened SINGLE persistent AudioTrack @ ${sampleRate}Hz (backend=$backend, bufferBytes=$bufferBytes)"
                 )
                 return built
             }
@@ -1093,7 +1249,11 @@ class ImmersionAudioController(
                                 isPlaying = false,
                                 isSynthesizing = false,
                                 bufferedAheadCount = 0,
-                                statusError = "Kokoro produced no audio for this text. Try re-downloading the voice pack or switch to System TTS."
+                                statusError = when (backend) {
+                                    ResolvedBackend.KOKORO_EN -> "Kokoro produced no audio. Try re-downloading the voice pack or switch to System TTS."
+                                    ResolvedBackend.PIPER_RU -> "Russian Piper voice produced no audio. Try re-downloading the voice or switch to System TTS."
+                                    ResolvedBackend.SYSTEM_TTS_GAPLESS -> "System TTS produced no audio. Check installed TTS language data."
+                                }
                             )
                             break
                         }
@@ -1102,13 +1262,13 @@ class ImmersionAudioController(
                     consecutiveFailures = 0
                     val remAhead = bufferedCounter.decrementAndGet().coerceAtLeast(0)
 
-                    // Open our single persistent AudioTrack on the first valid item
                     val activeTrack = track ?: openPersistentTrack(item.sampleRate).also { opened ->
                         trackSampleRate = item.sampleRate
                         track = opened
                         karaokeJob = startFrameLockedKaraokeTracker(opened)
                         _state.value = _state.value.copy(isSynthesizing = false, bufferedAheadCount = remAhead)
                     }
+
                     val startFrame = totalFramesWritten
                     val speechEndFrame = startFrame + item.pcm16.size
                     val totalEndFrame = speechEndFrame + item.breathPcm.size
@@ -1123,7 +1283,6 @@ class ImmersionAudioController(
                         queuedWindows.addLast(win)
                     }
 
-                    // Stream trimmed speech + exact natural literary breath seamlessly into ONE continuous track
                     writePcmChunks(activeTrack, item.pcm16)
                     if (item.breathPcm.isNotEmpty()) {
                         writePcmChunks(activeTrack, item.breathPcm)
@@ -1132,9 +1291,8 @@ class ImmersionAudioController(
                     lastWrittenSegment = item.seg
                 }
 
-                // Smoothly drain the final sentence at the end of the book without clipping its last word
                 val finalTrack = track
-                if (!abortedByError && finalTrack != null) {
+                if (!fallbackRequested && !abortedByError && finalTrack != null) {
                     finishedWritingAll.set(true)
                     val startHead = runCatching {
                         finalTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
@@ -1158,8 +1316,7 @@ class ImmersionAudioController(
                         sentencePreview = "Finished book narration"
                     )
                     abandonAudioFocus()
-                } else if (!abortedByError && track == null) {
-                    // Empty remaining text in book
+                } else if (!fallbackRequested && !abortedByError && track == null) {
                     _state.value = _state.value.copy(
                         isPlaying = false,
                         isSynthesizing = false,
@@ -1183,10 +1340,61 @@ class ImmersionAudioController(
                 }
             }
         }
-        return true
+        return !fallbackRequested
     }
 
-    private suspend fun runAndroidTtsLoop(doc: BookDocument) {
+    /**
+     * Synthesizes a single sentence via Android TextToSpeech.synthesizeToFile() into a temporary
+     * WAV file, parses its 16-bit PCM waveform into memory, and deletes the temp file immediately.
+     */
+    private suspend fun synthesizeAndroidTtsToFloatPcm(
+        text: String,
+        bookLanguage: String,
+        accent: String,
+        speed: Float
+    ): AudioStreamProcessor.DecodedWavPcm? {
+        val tts = androidTts ?: return null
+        val locale = when {
+            bookLanguage.equals("ru", ignoreCase = true) -> Locale.forLanguageTag("ru-RU")
+            accent == "UK" -> Locale.UK
+            else -> Locale.US
+        }
+        val tmpFile = File(context.cacheDir, "bp_tts_${UUID.randomUUID()}.wav")
+        val uttId = "bp_wav_${UUID.randomUUID()}"
+        val done = CompletableDeferred<Boolean>()
+        try {
+            val startedOk = synchronized(androidTtsLock) {
+                runCatching { tts.language = locale }
+                runCatching { tts.setSpeechRate(speed) }
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId == uttId) done.complete(true)
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId == uttId) done.complete(false)
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId == uttId) done.complete(false)
+                    }
+                })
+                tts.synthesizeToFile(text, Bundle(), tmpFile, uttId) == TextToSpeech.SUCCESS
+            }
+            if (!startedOk) return null
+            val ok = withTimeoutOrNull(14_000L) { done.await() } ?: false
+            if (!ok || !tmpFile.exists() || tmpFile.length() < 128L) return null
+            val bytes = withContext(Dispatchers.IO) { tmpFile.readBytes() }
+            return AudioStreamProcessor.parseWavToFloatPcm(bytes)
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            runCatching { tmpFile.delete() }
+        }
+    }
+
+    private suspend fun runAndroidTtsFallbackLoop(doc: BookDocument, bookLang: String) {
+        val isRussian = bookLang.equals("ru", ignoreCase = true)
         var consecutiveFailures = 0
         var segmentsSinceSave = 0
         while (true) {
@@ -1220,29 +1428,17 @@ class ImmersionAudioController(
             val pacing = computeVocabAwarePacing(
                 sentence = seg.text,
                 baseSpeed = st.baseSpeed,
-                enabled = st.vocabAwarePacing && doc.language.equals("en", true),
+                enabled = st.vocabAwarePacing && !isRussian,
                 wordMemoryMap = currentWordMemoryProvider()
             )
-            val resolvedVoice = if (st.multiVoiceCasting && seg.isDialogue) {
-                DialogueVoiceCaster.resolveVoice(
-                    speakerKey = seg.speakerKey,
-                    speakerDisplayName = seg.speakerDisplayName,
-                    narratorVoice = st.kokoroVoice,
-                    savedCast = savedCastMap
-                )
-            } else {
-                st.kokoroVoice
-            }
+            val resolvedVoice = st.kokoroVoice
             val isDialogueNow = st.multiVoiceCasting && seg.isDialogue
-            val engineLabel = if (doc.language.equals("ru", true)) {
-                "System TTS (RU)"
-            } else {
-                "System TTS (${resolvedVoice.accent})"
-            }
+            val engineLabel = if (isRussian) "System TTS (RU)" else "System TTS (${resolvedVoice.accent})"
             val chTitle = doc.chapters.getOrNull(seg.chapterIndex)?.title.orEmpty()
                 .ifBlank { "Chapter ${seg.chapterIndex + 1}" }
 
             _state.value = _state.value.copy(
+                isSynthesizing = false,
                 chapterIndex = seg.chapterIndex,
                 chapterTitle = chTitle,
                 blockIndex = seg.blockIndex,
@@ -1258,7 +1454,7 @@ class ImmersionAudioController(
                 statusError = null
             )
 
-            val spokeOk = speakWithAndroidTts(seg, doc.language, resolvedVoice.accent, pacing.effectiveSpeed)
+            val spokeOk = speakWithAndroidTts(seg, bookLang, resolvedVoice.accent, pacing.effectiveSpeed)
             coroutineContext.ensureActive()
             if (!spokeOk) {
                 consecutiveFailures++
@@ -1266,7 +1462,11 @@ class ImmersionAudioController(
                     _state.value = _state.value.copy(
                         isPlaying = false,
                         isSynthesizing = false,
-                        statusError = "System TTS failed to speak. Check Android TTS language data or switch to Kokoro-82M."
+                        statusError = if (isRussian) {
+                            "System TTS failed. Download an offline Russian Piper voice in Audio Settings."
+                        } else {
+                            "System TTS failed. Check Android TTS language data or download Kokoro-82M."
+                        }
                     )
                     abandonAudioFocus()
                     break
@@ -1280,15 +1480,6 @@ class ImmersionAudioController(
                 }
             }
             segmentCursor++
-        }
-    }
-
-    private fun shouldUseKokoro(mode: ImmersionEngineMode, bookLanguage: String): Boolean {
-        val isEnglish = bookLanguage.equals("en", ignoreCase = true) || bookLanguage == "unknown"
-        if (!isEnglish) return false
-        return when (mode) {
-            ImmersionEngineMode.ANDROID_TTS -> false
-            ImmersionEngineMode.KOKORO, ImmersionEngineMode.AUTO -> kokoroManager.isReady()
         }
     }
 
@@ -1319,9 +1510,47 @@ class ImmersionAudioController(
             val instance = OfflineTts(assetManager = null, config = cfg)
             android.util.Log.i(
                 "BookPhoneKokoro",
-                "Kokoro OfflineTts ready: sampleRate=${instance.sampleRate()}, speakers=${instance.numSpeakers()}, threads=$threads, silenceScale=0.05"
+                "Kokoro OfflineTts ready: sampleRate=${instance.sampleRate()}, speakers=${instance.numSpeakers()}, threads=$threads"
             )
             offlineTts = instance
+            return instance
+        }
+    }
+
+    private fun ensureRussianPiperInstance(voice: RussianPiperVoice): OfflineTts? {
+        synchronized(ttsLock) {
+            piperTtsCache[voice]?.let { return it }
+            val paths = russianPiperManager.resolvePaths(voice) ?: return null
+            // Keep at most 2 Russian Piper instances resident (e.g. Narrator + Dialogue) to cap RAM
+            while (piperTtsCache.size >= 2) {
+                val eldestKey = piperTtsCache.keys.firstOrNull() ?: break
+                piperTtsCache.remove(eldestKey)?.let { runCatching { it.release() } }
+            }
+            val threads = AudioStreamProcessor.optimalKokoroThreads(Runtime.getRuntime().availableProcessors())
+            val vitsCfg = OfflineTtsVitsModelConfig(
+                model = paths.modelPath,
+                lexicon = "",
+                tokens = paths.tokensPath,
+                dataDir = paths.dataDirPath,
+                dictDir = ""
+            )
+            val modelCfg = OfflineTtsModelConfig(
+                vits = vitsCfg,
+                numThreads = threads,
+                debug = false,
+                provider = "cpu"
+            )
+            val cfg = OfflineTtsConfig(
+                model = modelCfg,
+                maxNumSentences = 1,
+                silenceScale = 0.05f
+            )
+            val instance = OfflineTts(assetManager = null, config = cfg)
+            android.util.Log.i(
+                "BookPhoneKokoro",
+                "Russian Piper VITS ready (${voice.displayName}): sampleRate=${instance.sampleRate()}, threads=$threads"
+            )
+            piperTtsCache[voice] = instance
             return instance
         }
     }
@@ -1422,8 +1651,7 @@ class ImmersionAudioController(
             }
         }
 
-        val params = Bundle()
-        val status = tts.speak(seg.text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+        val status = tts.speak(seg.text, TextToSpeech.QUEUE_FLUSH, Bundle(), uttId)
         if (status != TextToSpeech.SUCCESS) {
             fallbackTimer.cancel()
             if (currentUtteranceDeferred === compatDone) currentUtteranceDeferred = null
@@ -1462,11 +1690,6 @@ class ImmersionAudioController(
     }
 
     companion object {
-        /**
-         * Normalizes typographic book punctuation (em-dashes, smart quotes, ellipses) so
-         * sherpa-onnx 2.x Kokoro lexicon tokenization splits hyphenated/em-dashed words cleanly
-         * with natural phrasing pauses.
-         */
         fun normalizeTextForKokoro(raw: String): String {
             val cleaned = raw
                 .replace('\u2014', ',')

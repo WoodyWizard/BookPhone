@@ -14,12 +14,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -28,10 +32,10 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Translate
@@ -96,6 +100,7 @@ fun TranslationPopupCard(
 ) {
     val haptics = LocalHapticFeedback.current
     var showOriginalPeek by remember(result.sourceText, originalParagraphText) { mutableStateOf(false) }
+    var expandAllDefinitions by remember(result.sourceText) { mutableStateOf(false) }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -105,19 +110,36 @@ fun TranslationPopupCard(
         color = palette.cardBg,
         border = BorderStroke(1.dp, palette.cardBorder)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            // Top bar: Word + Lemma + IPA + Lookup count badge + TTS + Close
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            // Top bar: Word + Lemma + IPA/Stress + Lookup count badge + TTS + Close
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val primaryHeadword = if (result.isRussianSource && result.stressedForm.isNotBlank() &&
+                        result.stressedForm.replace("\u0301", "").equals(result.sourceText, ignoreCase = true)
+                    ) {
+                        result.stressedForm
+                    } else {
+                        result.sourceText
+                    }
+                    val lemmaDisplay = if (result.isRussianSource && result.stressedForm.isNotBlank()) {
+                        result.stressedForm
+                    } else {
+                        result.lemma
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = result.sourceText,
+                            text = primaryHeadword,
                             fontFamily = LiterataFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 18.sp,
@@ -125,9 +147,11 @@ fun TranslationPopupCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (result.lemma.isNotBlank() && !result.lemma.equals(result.sourceText, ignoreCase = true)) {
+                        if (lemmaDisplay.isNotBlank() &&
+                            !lemmaDisplay.replace("\u0301", "").equals(result.sourceText, ignoreCase = true)
+                        ) {
                             Text(
-                                text = "-> ${result.lemma}",
+                                text = "-> $lemmaDisplay",
                                 fontSize = 12.sp,
                                 color = palette.accent,
                                 fontWeight = FontWeight.Medium
@@ -199,96 +223,219 @@ fun TranslationPopupCard(
 
             Spacer(Modifier.height(6.dp))
 
-            // Primary translation entries
-            if (result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
-                Text(
-                    text = result.mlKitTranslation,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.text,
-                    lineHeight = 22.sp
-                )
-            }
-
-            if (result.dictionaryEntries.isNotEmpty()) {
-                if (result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+            // Primary translation entries (for English words/phrases; Russian words show definitions directly below)
+            if (result.isRussianSource) {
+                if (!result.mlKitTranslation.isNullOrBlank()) {
+                    Text(
+                        text = "EN: ${result.mlKitTranslation}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.accent
+                    )
                     Spacer(Modifier.height(4.dp))
                 }
-                result.dictionaryEntries.take(3).forEach { entry ->
+                if (result.definitions.isEmpty() && result.mlKitTranslation.isNullOrBlank()) {
+                    Text(
+                        text = "Definition not found in offline Russian dictionary",
+                        fontSize = 13.5.sp,
+                        color = palette.secondaryText
+                    )
+                }
+            } else {
+                if (result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+                    Text(
+                        text = result.mlKitTranslation,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.text,
+                        lineHeight = 22.sp
+                    )
+                }
+
+                if (result.dictionaryEntries.isNotEmpty()) {
+                    if (result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    result.dictionaryEntries.take(3).forEach { entry ->
+                        Row(
+                            modifier = Modifier.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            if (entry.pos.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 2.dp, end = 7.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(palette.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = entry.pos,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                            Text(
+                                text = entry.translations,
+                                fontSize = 15.sp,
+                                color = palette.text,
+                                lineHeight = 20.sp
+                            )
+                        }
+                    }
+                } else if (!result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
+                    Text(
+                        text = result.mlKitTranslation,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.text
+                    )
+                } else if (result.needsModelDownload) {
                     Row(
-                        modifier = Modifier.padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.Top
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(vertical = 4.dp)
                     ) {
-                        if (entry.pos.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 2.dp, end = 7.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(palette.accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                        Text(
+                            text = if (mlKitModelState == MlKitModelState.DOWNLOADING) {
+                                "Downloading offline model (~30 MB)..."
+                            } else {
+                                "Download offline EN-RU model for phrases and rare words"
+                            },
+                            fontSize = 13.sp,
+                            color = palette.secondaryText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (mlKitModelState == MlKitModelState.DOWNLOADING) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accent
+                            )
+                        } else {
+                            TextButton(
+                                onClick = onDownloadModel,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Download", fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                } else if (result.bestShortTranslation.isBlank()) {
+                    Text(
+                        text = "Translation not found",
+                        fontSize = 14.sp,
+                        color = palette.secondaryText
+                    )
+                }
+            }
+
+            // Offline Explanatory Definitions (English WordNet 2026 & Russian Wiktionary)
+            if (result.definitions.isNotEmpty()) {
+                val defaultVisible = if (result.isRussianSource) 2 else 1
+                val shownDefs = if (expandAllDefinitions) result.definitions else result.definitions.take(defaultVisible)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (result.isRussianSource) 2.dp else 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.background.copy(alpha = 0.68f),
+                    border = BorderStroke(0.75.dp, palette.cardBorder.copy(alpha = 0.85f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
                                 Text(
-                                    text = entry.pos,
-                                    fontSize = 10.5.sp,
+                                    text = if (result.isRussianSource) "DEFINITION (RU)" else "DEFINITION (EN)",
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.accent
                                 )
                             }
+                            if (result.definitions.size > defaultVisible) {
+                                Text(
+                                    text = if (expandAllDefinitions) "Show less" else "+${result.definitions.size - defaultVisible} more",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { expandAllDefinitions = !expandAllDefinitions }
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
                         }
-                        Text(
-                            text = entry.translations,
-                            fontSize = 15.sp,
-                            color = palette.text,
-                            lineHeight = 20.sp
-                        )
+
+                        shownDefs.forEach { def ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.Top) {
+                                    if (def.pos.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 2.dp, end = 6.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(palette.accent.copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 0.5.dp)
+                                        ) {
+                                            Text(
+                                                text = def.pos,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.accent
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = def.definition,
+                                        fontSize = if (result.isRussianSource) 13.5.sp else 12.5.sp,
+                                        color = palette.text,
+                                        lineHeight = if (result.isRussianSource) 18.5.sp else 17.sp
+                                    )
+                                }
+                                if (def.example.isNotBlank()) {
+                                    Text(
+                                        text = "\"${def.example}\"",
+                                        fontSize = 11.5.sp,
+                                        fontStyle = FontStyle.Italic,
+                                        color = palette.secondaryText,
+                                        lineHeight = 16.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (def.synonyms.isNotEmpty()) {
+                                    Text(
+                                        text = (if (result.isRussianSource) "Синонимы: " else "Syn: ") + def.synonyms.joinToString(", "),
+                                        fontSize = 11.sp,
+                                        color = palette.accent.copy(alpha = 0.88f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            } else if (!result.isPhrase && !result.mlKitTranslation.isNullOrBlank()) {
-                Text(
-                    text = result.mlKitTranslation,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.text
-                )
-            } else if (result.needsModelDownload) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (mlKitModelState == MlKitModelState.DOWNLOADING) {
-                            "Downloading offline model (~30 MB)..."
-                        } else {
-                            "Download offline EN-RU model for phrases and rare words"
-                        },
-                        fontSize = 13.sp,
-                        color = palette.secondaryText,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (mlKitModelState == MlKitModelState.DOWNLOADING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent
-                        )
-                    } else {
-                        TextButton(
-                            onClick = onDownloadModel,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Download", fontSize = 12.5.sp)
-                        }
-                    }
-                }
-            } else if (result.bestShortTranslation.isBlank()) {
-                Text(
-                    text = "Translation not found",
-                    fontSize = 14.sp,
-                    color = palette.secondaryText
-                )
             }
 
             // Contextual AI meaning reveal ("In Context")
@@ -560,7 +707,7 @@ fun TranslationPopupCard(
                         item {
                             PopupActionChip(
                                 label = if (showOriginalPeek) "Hide Original" else "Original",
-                                icon = Icons.Rounded.CompareArrows,
+                                icon = Icons.AutoMirrored.Rounded.CompareArrows,
                                 tint = palette.accent,
                                 borderColor = palette.accent.copy(alpha = 0.35f),
                                 onClick = { showOriginalPeek = !showOriginalPeek }
@@ -589,7 +736,7 @@ fun TranslationPopupCard(
                             )
                         }
                     }
-                    if (result.contextSentence.isNotBlank()) {
+                    if (result.contextSentence.isNotBlank() && !result.isRussianSource) {
                         item {
                             PopupActionChip(
                                 label = "Grammar",
@@ -599,6 +746,8 @@ fun TranslationPopupCard(
                                 onClick = onAnalyzeGrammar
                             )
                         }
+                    }
+                    if (result.contextSentence.isNotBlank()) {
                         item {
                             PopupActionChip(
                                 label = "Quote",

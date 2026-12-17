@@ -79,6 +79,7 @@ import com.bookphone.app.data.prefs.BookTranslationStyle
 import com.bookphone.app.data.translate.MlKitModelState
 import com.bookphone.app.ui.library.LibraryViewModel
 import com.bookphone.app.ui.reader.KokoroVoicePackCard
+import com.bookphone.app.ui.reader.RussianPiperVoicePackCard
 import com.bookphone.app.ui.theme.ScanProgressBanner
 import com.bookphone.app.ui.theme.pluralBooks
 import kotlinx.coroutines.launch
@@ -101,6 +102,8 @@ fun SettingsScreen(
     val scanProgress by libraryViewModel.scanProgress.collectAsStateWithLifecycle()
     val mlKitState by app.translationEngine.mlKitModelState.collectAsStateWithLifecycle()
     val kokoroState by app.kokoroModelManager.state.collectAsStateWithLifecycle()
+    val russianPiperState by app.russianPiperModelManager.state.collectAsStateWithLifecycle()
+    val audioState by app.immersionAudioController.state.collectAsStateWithLifecycle()
     val ftsProgress by libraryViewModel.fullTextIndexProgress.collectAsStateWithLifecycle()
     val hasFastAccess = libraryViewModel.hasFastFileAccess()
     val scope = rememberCoroutineScope()
@@ -729,7 +732,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 4: Offline Neural Immersion Reading (Kokoro-82M)
+            // Section 4: Offline Neural Immersion Reading (Kokoro-82M EN + Piper FP16 RU)
             SettingsCard(title = "Offline Neural Voices (Immersion Reading)") {
                 KokoroVoicePackCard(
                     kokoroState = kokoroState,
@@ -738,10 +741,23 @@ fun SettingsScreen(
                     onCancel = app.kokoroModelManager::cancelDownload,
                     onDelete = app.kokoroModelManager::deleteModel
                 )
+                Spacer(Modifier.height(10.dp))
+                RussianPiperVoicePackCard(
+                    packState = russianPiperState,
+                    selectedVoice = audioState.russianPiperVoice,
+                    palette = null,
+                    onSelectVoice = app.immersionAudioController::setRussianPiperVoice,
+                    onDownloadVoice = app.russianPiperModelManager::startDownload,
+                    onCancelDownload = app.russianPiperModelManager::cancelDownload,
+                    onDeleteVoice = { voice ->
+                        app.immersionAudioController.releaseRussianPiperVoice(voice)
+                        app.russianPiperModelManager.deleteVoice(voice)
+                    }
+                )
             }
 
-            // Section 5: Offline Instant Dictionary & Reading Controls
-            SettingsCard(title = "Instant Translation (EN -> RU)") {
+            // Section 5: Offline Instant Dictionary, Definitions & Reading Controls
+            SettingsCard(title = "Offline Dictionary & Definitions (EN / RU)") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -754,9 +770,30 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("Built-in EN-RU Dictionary", style = MaterialTheme.typography.titleSmall)
+                        Text("Built-in EN-RU Translation Dictionary", style = MaterialTheme.typography.titleSmall)
                         Text(
                             text = "63,904 entries with IPA & phrasal verbs · 100% offline (<15 ms)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Built-in EN & RU Explanatory Definitions", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "145k English (WordNet 2026) + 275k Russian (Wiktionary) with stress & synonyms · 100% offline",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

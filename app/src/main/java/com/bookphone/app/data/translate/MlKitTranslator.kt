@@ -30,11 +30,20 @@ class MlKitTranslator {
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private val cache = LruCache<String, String>(400)
+    private val ruEnCache = LruCache<String, String>(300)
 
     private val translator: Translator by lazy {
         val options = TranslatorOptions.Builder()
             .setSourceLanguage(TranslateLanguage.ENGLISH)
             .setTargetLanguage(TranslateLanguage.RUSSIAN)
+            .build()
+        Translation.getClient(options)
+    }
+
+    private val ruToEnTranslator: Translator by lazy {
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.RUSSIAN)
+            .setTargetLanguage(TranslateLanguage.ENGLISH)
             .build()
         Translation.getClient(options)
     }
@@ -92,6 +101,27 @@ class MlKitTranslator {
             val translated = translator.translate(cleaned).await().trim()
             if (translated.isNotEmpty()) {
                 cache.put(cleaned, translated)
+                translated
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Optional offline RU -> EN lookup when both ML Kit language packs are already present locally.
+     * Never triggers a network download on its own.
+     */
+    suspend fun translateRuToEnIfReady(text: String): String? {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty() || _modelState.value != MlKitModelState.READY) return null
+        ruEnCache.get(cleaned)?.let { return it }
+        return try {
+            val translated = ruToEnTranslator.translate(cleaned).await().trim()
+            if (translated.isNotEmpty() && !translated.equals(cleaned, ignoreCase = true)) {
+                ruEnCache.put(cleaned, translated)
                 translated
             } else {
                 null

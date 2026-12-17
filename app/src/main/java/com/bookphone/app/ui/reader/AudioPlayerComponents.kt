@@ -63,6 +63,9 @@ import com.bookphone.app.data.audio.ImmersionEngineMode
 import com.bookphone.app.data.audio.KokoroModelManager
 import com.bookphone.app.data.audio.KokoroModelState
 import com.bookphone.app.data.audio.KokoroVoice
+import com.bookphone.app.data.audio.RussianPiperPackState
+import com.bookphone.app.data.audio.RussianPiperVoice
+import com.bookphone.app.data.audio.RussianVoiceDownloadState
 import com.bookphone.app.ui.theme.ReaderPalette
 import java.util.Locale
 
@@ -238,9 +241,11 @@ fun ImmersionAudioMiniBar(
 fun ImmersionVoiceSettingsSheet(
     audioState: AudioPlaybackState,
     kokoroState: KokoroModelState,
+    russianPiperState: RussianPiperPackState,
     palette: ReaderPalette,
     onSelectEngine: (ImmersionEngineMode) -> Unit,
     onSelectVoice: (KokoroVoice) -> Unit,
+    onSelectRussianVoice: (RussianPiperVoice) -> Unit,
     onChangeSpeed: (Float) -> Unit,
     onToggleVocabPacing: (Boolean) -> Unit,
     onToggleMultiVoice: (Boolean) -> Unit,
@@ -249,8 +254,12 @@ fun ImmersionVoiceSettingsSheet(
     onDownloadKokoro: () -> Unit,
     onCancelKokoroDownload: () -> Unit,
     onDeleteKokoro: () -> Unit,
+    onDownloadRussianVoice: (RussianPiperVoice) -> Unit,
+    onCancelRussianDownload: () -> Unit,
+    onDeleteRussianVoice: (RussianPiperVoice) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isRussianBook = audioState.bookLanguage.equals("ru", ignoreCase = true)
     ReaderThemedBottomSheet(
         palette = palette,
         onDismissRequest = onDismiss,
@@ -278,21 +287,34 @@ fun ImmersionVoiceSettingsSheet(
                         color = palette.text
                     )
                     Text(
-                        text = "Gapless 24 kHz stream · Lock-screen playback · 100% offline",
+                        text = "Gapless offline stream · Lock-screen playback · EN & RU",
                         fontSize = 11.5.sp,
                         color = palette.secondaryText
                     )
                 }
             }
 
-            // Kokoro-82M Offline Model Pack Card
-            KokoroVoicePackCard(
-                kokoroState = kokoroState,
-                palette = palette,
-                onDownload = onDownloadKokoro,
-                onCancel = onCancelKokoroDownload,
-                onDelete = onDeleteKokoro
-            )
+            if (isRussianBook) {
+                // Russian books: show Russian Piper VITS FP16 voices front and center
+                RussianPiperVoicePackCard(
+                    packState = russianPiperState,
+                    selectedVoice = audioState.russianPiperVoice,
+                    palette = palette,
+                    onSelectVoice = onSelectRussianVoice,
+                    onDownloadVoice = onDownloadRussianVoice,
+                    onCancelDownload = onCancelRussianDownload,
+                    onDeleteVoice = onDeleteRussianVoice
+                )
+            } else {
+                // English books: show Kokoro-82M pack front and center
+                KokoroVoicePackCard(
+                    kokoroState = kokoroState,
+                    palette = palette,
+                    onDownload = onDownloadKokoro,
+                    onCancel = onCancelKokoroDownload,
+                    onDelete = onDeleteKokoro
+                )
+            }
 
             // Engine Mode Selector
             Text(text = "Narration Engine", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.text)
@@ -311,24 +333,26 @@ fun ImmersionVoiceSettingsSheet(
                 }
             }
 
-            // Voice Picker (11 Kokoro US/UK Neural Voices, also sets US/UK accent for System TTS)
-            Text(
-                text = "Voice & Accent (US / UK)",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.text
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                KokoroVoice.entries.forEach { voice ->
-                    FilterChip(
-                        selected = audioState.kokoroVoice == voice,
-                        onClick = { onSelectVoice(voice) },
-                        label = { Text(voice.shortTag, fontSize = 11.5.sp) },
-                        shape = RoundedCornerShape(10.dp)
-                    )
+            if (!isRussianBook) {
+                // English Voice Picker (11 Kokoro US/UK Neural Voices, also sets US/UK accent for System TTS)
+                Text(
+                    text = "English Voice & Accent (US / UK)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    KokoroVoice.entries.forEach { voice ->
+                        FilterChip(
+                            selected = audioState.kokoroVoice == voice,
+                            onClick = { onSelectVoice(voice) },
+                            label = { Text(voice.shortTag, fontSize = 11.5.sp) },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                    }
                 }
             }
 
@@ -419,7 +443,7 @@ fun ImmersionVoiceSettingsSheet(
                 )
             }
 
-            if (audioState.multiVoiceCasting) {
+            if (audioState.multiVoiceCasting && !isRussianBook) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
@@ -600,6 +624,181 @@ fun KokoroVoicePackCard(
                         .clip(RoundedCornerShape(3.dp)),
                     color = accent
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun RussianPiperVoicePackCard(
+    packState: RussianPiperPackState,
+    selectedVoice: RussianPiperVoice?,
+    palette: ReaderPalette?,
+    onSelectVoice: (RussianPiperVoice) -> Unit,
+    onDownloadVoice: (RussianPiperVoice) -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteVoice: (RussianPiperVoice) -> Unit
+) {
+    val cardBg = palette?.background?.copy(alpha = 0.7f) ?: MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+    val borderColor = palette?.cardBorder ?: MaterialTheme.colorScheme.outlineVariant
+    val primaryText = palette?.text ?: MaterialTheme.colorScheme.onSurface
+    val secondaryText = palette?.secondaryText ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = palette?.accent ?: MaterialTheme.colorScheme.primary
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = cardBg,
+        border = BorderStroke(0.75.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (packState.anyReady) Icons.Rounded.CheckCircle else Icons.Rounded.Headphones,
+                    contentDescription = null,
+                    tint = if (packState.anyReady) Color(0xFF4C9A6A) else accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Russian Offline Neural Voices (Piper FP16)",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryText
+                    )
+                    Text(
+                        text = if (packState.readyVoices.size >= 2) {
+                            "${packState.readyVoices.size} voices ready · Multi-Voice Russian dialogues active"
+                        } else if (packState.anyReady) {
+                            "100% offline with 97k 'ё' stress restoration · Add a 2nd voice for Multi-Voice dialogues"
+                        } else {
+                            "~34 MB per voice · Gapless 22 kHz Russian narration with automatic 'ё' restoration"
+                        },
+                        fontSize = 11.5.sp,
+                        color = secondaryText
+                    )
+                }
+            }
+
+            RussianPiperVoice.entries.forEach { voice ->
+                val vState = packState.voiceStates[voice] ?: RussianVoiceDownloadState.NotDownloaded
+                val isSelected = selectedVoice == voice && vState is RussianVoiceDownloadState.Ready
+                val isBusyOther = packState.activeDownloadVoice != null && packState.activeDownloadVoice != voice
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = vState is RussianVoiceDownloadState.Ready) {
+                            onSelectVoice(voice)
+                        },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) accent.copy(alpha = 0.14f) else (palette?.cardBg ?: MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = if (isSelected) 1.2.dp else 0.75.dp,
+                        color = if (isSelected) accent else borderColor.copy(alpha = 0.7f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${voice.displayName} · ${voice.gender}",
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isSelected) accent else primaryText
+                                    )
+                                    if (isSelected) {
+                                        Text(
+                                            text = "Active",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = accent
+                                        )
+                                    }
+                                }
+                                val statusLine = when (vState) {
+                                    is RussianVoiceDownloadState.Ready -> "${voice.styleLabel} · Installed offline"
+                                    is RussianVoiceDownloadState.Downloading -> vState.detail
+                                    is RussianVoiceDownloadState.Extracting -> vState.detail
+                                    is RussianVoiceDownloadState.Error -> vState.message
+                                    RussianVoiceDownloadState.NotDownloaded -> "${voice.styleLabel} · ${voice.approxSizeLabel}"
+                                }
+                                Text(
+                                    text = statusLine,
+                                    fontSize = 11.sp,
+                                    color = if (vState is RussianVoiceDownloadState.Error) MaterialTheme.colorScheme.error else secondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            when (vState) {
+                                is RussianVoiceDownloadState.Ready -> IconButton(
+                                    onClick = { onDeleteVoice(voice) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete ${voice.displayName}",
+                                        tint = secondaryText,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                is RussianVoiceDownloadState.Downloading, is RussianVoiceDownloadState.Extracting -> OutlinedButton(
+                                    onClick = onCancelDownload,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("Cancel", fontSize = 11.sp)
+                                }
+                                else -> Button(
+                                    onClick = { onDownloadVoice(voice) },
+                                    enabled = !isBusyOther,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(9.dp)
+                                ) {
+                                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Get", fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+
+                        val prog = when (vState) {
+                            is RussianVoiceDownloadState.Downloading -> vState.progress
+                            is RussianVoiceDownloadState.Extracting -> vState.progress
+                            else -> null
+                        }
+                        if (prog != null) {
+                            LinearProgressIndicator(
+                                progress = { prog.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = accent
+                            )
+                        }
+                    }
+                }
             }
         }
     }

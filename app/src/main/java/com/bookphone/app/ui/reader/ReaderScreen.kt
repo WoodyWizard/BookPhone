@@ -114,6 +114,7 @@ fun ReaderScreen(
     val wordMemoryMap by viewModel.wordMemoryMap.collectAsStateWithLifecycle()
     val audioState by viewModel.audioState.collectAsStateWithLifecycle()
     val kokoroState by viewModel.kokoroState.collectAsStateWithLifecycle()
+    val russianPiperState by viewModel.russianPiperState.collectAsStateWithLifecycle()
     val palette = settings.readerTheme.toPalette()
     val view = LocalView.current
 
@@ -786,7 +787,7 @@ fun ReaderScreen(
                         viewModel.jumpToChapter(ch, off)
                     },
                     onSaveCard = viewModel::saveCurrentTranslationToVocab,
-                    onSpeak = { viewModel.ttsSpeaker.speakEnglish(it) },
+                    onSpeak = { viewModel.ttsSpeaker.speakAuto(it) },
                     onDownloadModel = viewModel::downloadOfflineModelAndRetry,
                     onDismiss = viewModel::clearTranslation
                 )
@@ -915,9 +916,11 @@ fun ReaderScreen(
         ImmersionVoiceSettingsSheet(
             audioState = audioState,
             kokoroState = kokoroState,
+            russianPiperState = russianPiperState,
             palette = palette,
             onSelectEngine = viewModel.immersionAudio::setEngineMode,
             onSelectVoice = viewModel.immersionAudio::setKokoroVoice,
+            onSelectRussianVoice = viewModel.immersionAudio::setRussianPiperVoice,
             onChangeSpeed = viewModel.immersionAudio::setBaseSpeed,
             onToggleVocabPacing = viewModel.immersionAudio::setVocabAwarePacing,
             onToggleMultiVoice = viewModel.immersionAudio::setMultiVoiceCasting,
@@ -926,6 +929,12 @@ fun ReaderScreen(
             onDownloadKokoro = viewModel.kokoroModelManager::startDownload,
             onCancelKokoroDownload = viewModel.kokoroModelManager::cancelDownload,
             onDeleteKokoro = viewModel.kokoroModelManager::deleteModel,
+            onDownloadRussianVoice = viewModel.russianPiperModelManager::startDownload,
+            onCancelRussianDownload = viewModel.russianPiperModelManager::cancelDownload,
+            onDeleteRussianVoice = { voice ->
+                viewModel.immersionAudio.releaseRussianPiperVoice(voice)
+                viewModel.russianPiperModelManager.deleteVoice(voice)
+            },
             onDismiss = { showAudioSettingsSheet = false }
         )
     }

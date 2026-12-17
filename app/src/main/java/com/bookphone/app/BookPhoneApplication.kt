@@ -3,6 +3,8 @@ package com.bookphone.app
 import android.app.Application
 import com.bookphone.app.data.audio.ImmersionAudioController
 import com.bookphone.app.data.audio.KokoroModelManager
+import com.bookphone.app.data.audio.RussianPiperModelManager
+import com.bookphone.app.data.audio.RussianTextNormalizer
 import com.bookphone.app.data.booktranslate.BookTranslationManager
 import com.bookphone.app.data.companion.SpoilerFreeCompanion
 import com.bookphone.app.data.db.BookPhoneDatabase
@@ -14,6 +16,7 @@ import com.bookphone.app.data.search.FullTextSearchEngine
 import com.bookphone.app.data.sync.BackupSyncManager
 import com.bookphone.app.data.translate.EnglishAiCoach
 import com.bookphone.app.data.translate.MlKitTranslator
+import com.bookphone.app.data.translate.OfflineDefinitionsDictionary
 import com.bookphone.app.data.translate.OfflineDictionary
 import com.bookphone.app.data.translate.ParagraphRepairService
 import com.bookphone.app.data.translate.PassageSimplifier
@@ -34,8 +37,11 @@ class BookPhoneApplication : Application() {
     val aiConfigPreferences: AiConfigPreferences by lazy { AiConfigPreferences(this) }
     val scanner: LibraryScanner by lazy { LibraryScanner(this, database) }
     val offlineDictionary: OfflineDictionary by lazy { OfflineDictionary(this) }
+    val offlineDefinitionsDictionary: OfflineDefinitionsDictionary by lazy { OfflineDefinitionsDictionary(this) }
     val mlKitTranslator: MlKitTranslator by lazy { MlKitTranslator() }
-    val translationEngine: TranslationEngine by lazy { TranslationEngine(offlineDictionary, mlKitTranslator) }
+    val translationEngine: TranslationEngine by lazy {
+        TranslationEngine(offlineDictionary, offlineDefinitionsDictionary, mlKitTranslator)
+    }
     val englishAiCoach: EnglishAiCoach by lazy { EnglishAiCoach(database) }
     val passageSimplifier: PassageSimplifier by lazy { PassageSimplifier(database) }
     val paragraphRepairService: ParagraphRepairService by lazy { ParagraphRepairService(database) }
@@ -50,8 +56,16 @@ class BookPhoneApplication : Application() {
         BackupSyncManager(this, database, preferences)
     }
     val kokoroModelManager: KokoroModelManager by lazy { KokoroModelManager(this, appScope) }
+    val russianPiperModelManager: RussianPiperModelManager by lazy { RussianPiperModelManager(this, appScope) }
     val immersionAudioController: ImmersionAudioController by lazy {
-        ImmersionAudioController(this, kokoroModelManager, database, preferences, appScope)
+        ImmersionAudioController(
+            context = this,
+            kokoroManager = kokoroModelManager,
+            russianPiperManager = russianPiperModelManager,
+            database = database,
+            preferences = preferences,
+            appScope = appScope
+        )
     }
     val bookTranslationManager: BookTranslationManager by lazy {
         BookTranslationManager(this, database, appScope)
@@ -61,8 +75,9 @@ class BookPhoneApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
             translationEngine.warmUp()
+            RussianTextNormalizer.warmUp(applicationContext)
         }
     }
 

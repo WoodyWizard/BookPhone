@@ -351,7 +351,7 @@ fun TextReaderView(
                     if (oneTapTranslateActive) {
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "1-tap EN->RU",
+                            text = if (document.language.equals("ru", ignoreCase = true)) "1-tap Dict" else "1-tap EN->RU",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.accent.copy(alpha = 0.85f)
@@ -760,7 +760,7 @@ private fun ScrollChapterReaderView(
             if (oneTapTranslateActive) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "1-tap EN->RU",
+                    text = if (document.language.equals("ru", ignoreCase = true)) "1-tap Dict" else "1-tap EN->RU",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.accent.copy(alpha = 0.85f)

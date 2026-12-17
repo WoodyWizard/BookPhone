@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Lossless PCM stream conditioning for gapless Kokoro-82M audiobook playback.
@@ -11,8 +12,9 @@ import kotlin.math.roundToInt
  * Preserves 100% of the native 24 kHz vocal waveform fidelity (no downsampling, no dynamic
  * compression, no speed warping) while eliminating unnatural robotic silence gaps between
  * sentences:
- *  1. Trims only near-zero leading/trailing Kokoro padding while retaining generous pre-roll
- *     (15 ms for soft plosives/aspiration) and post-roll (28 ms for natural vocal decay tails).
+ *  1. Uses a 5 ms sliding RMS energy detector (immune to isolated 1-sample ISTFTNet hiss spikes)
+ *     to trim only true leading/trailing dead air while retaining generous safety margins:
+ *     18 ms pre-roll (protects soft plosives/aspiration) and 28 ms post-roll (protects vocal decay).
  *  2. Applies a C1-smooth 6 ms half-cosine micro-ramp exclusively on trimmed edges so joins
  *     never click or pop.
  *  3. Calculates context-aware natural literary breath pauses (tight dialogue-to-tag handoff,
@@ -20,8 +22,9 @@ import kotlin.math.roundToInt
  */
 object AudioStreamProcessor {
 
-    const val DEFAULT_VOICE_THRESHOLD: Float = 0.006f // ~ -44.4 dBFS
-    const val DEFAULT_PRE_ROLL_MS: Int = 15
+    const val DEFAULT_RMS_THRESHOLD: Float = 0.014f // ~ -37 dBFS (well below whisper/sibilants, above neural hiss)
+    const val DEFAULT_RMS_WINDOW_MS: Int = 5
+    const val DEFAULT_PRE_ROLL_MS: Int = 18
     const val DEFAULT_POST_ROLL_MS: Int = 28
     const val DEFAULT_FADE_MS: Int = 6
 
@@ -41,14 +44,15 @@ object AudioStreamProcessor {
     }
 
     /**
-     * Losslessly trims leading/trailing digital silence from float [-1, 1] Kokoro audio,
-     * applies an anti-click half-cosine fade on any trimmed boundary, and quantizes cleanly
-     * to signed 16-bit PCM.
+     * Losslessly trims leading/trailing digital silence from float [-1, 1] Kokoro audio using
+     * a 5 ms RMS energy window, applies an anti-click half-cosine fade on trimmed boundaries,
+     * and quantizes cleanly to signed 16-bit PCM.
      */
     fun trimSilenceAndConvertToPcm16(
         samples: FloatArray,
         sampleRate: Int,
-        threshold: Float = DEFAULT_VOICE_THRESHOLD,
+        rmsThreshold: Float = DEFAULT_RMS_THRESHOLD,
+        windowMs: Int = DEFAULT_RMS_WINDOW_MS,
         preRollMs: Int = DEFAULT_PRE_ROLL_MS,
         postRollMs: Int = DEFAULT_POST_ROLL_MS,
         fadeMs: Int = DEFAULT_FADE_MS
@@ -59,14 +63,30 @@ object AudioStreamProcessor {
         }
 
         val rawDurationMs = ((samples.size * 1000L) / safeRate).toInt()
+        val winSize = ((safeRate * windowMs) / 1000).coerceIn(16, samples.size)
+        val hop = (winSize / 2).coerceAtLeast(1)
+
+        fun windowRms(start: Int): Float {
+            val end = (start + winSize).coerceAtMost(samples.size)
+            val count = (end - start).coerceAtLeast(1)
+            var sumSq = 0.0
+            for (i in start until end) {
+                val v = samples[i].toDouble()
+                sumSq += v * v
+            }
+            return sqrt(sumSq / count.toDouble()).toFloat()
+        }
 
         var firstVoice = -1
-        for (i in samples.indices) {
-            if (abs(samples[i]) >= threshold) {
-                firstVoice = i
+        var pos = 0
+        while (pos < samples.size) {
+            if (windowRms(pos) >= rmsThreshold) {
+                firstVoice = pos
                 break
             }
+            pos += hop
         }
+
         if (firstVoice == -1) {
             // Ultra-quiet or pure digital silence: preserve untouched if faint speech exists, else drop dead air
             var peak = 0f
@@ -83,18 +103,21 @@ object AudioStreamProcessor {
             return TrimmedPcmResult(untouched, rawDurationMs, rawDurationMs, 0, 0)
         }
 
-        var lastVoice = firstVoice
-        for (i in samples.lastIndex downTo firstVoice) {
-            if (abs(samples[i]) >= threshold) {
-                lastVoice = i
+        var lastVoiceEnd = (firstVoice + winSize).coerceAtMost(samples.size)
+        var backPos = (samples.size - winSize).coerceAtLeast(firstVoice)
+        while (backPos >= firstVoice) {
+            if (windowRms(backPos) >= rmsThreshold) {
+                lastVoiceEnd = (backPos + winSize).coerceAtMost(samples.size)
                 break
             }
+            if (backPos == firstVoice) break
+            backPos = (backPos - hop).coerceAtLeast(firstVoice)
         }
 
         val preRollSamples = (safeRate * preRollMs) / 1000
         val postRollSamples = (safeRate * postRollMs) / 1000
         val startIdx = (firstVoice - preRollSamples).coerceAtLeast(0)
-        val endIdxExclusive = (lastVoice + 1 + postRollSamples).coerceAtMost(samples.size)
+        val endIdxExclusive = (lastVoiceEnd + postRollSamples).coerceAtMost(samples.size)
         val outLen = (endIdxExclusive - startIdx).coerceAtLeast(0)
         if (outLen == 0) {
             return TrimmedPcmResult(ShortArray(0), rawDurationMs, 0, rawDurationMs, 0)
@@ -132,7 +155,7 @@ object AudioStreamProcessor {
 
     /**
      * Computes the exact literary breath silence (in ms) injected between two consecutive segments
-     * on the persistent AudioTrack stream. Combined with the natural 15 ms pre-roll + 28 ms
+     * on the persistent AudioTrack stream. Combined with the natural 18 ms pre-roll + 28 ms
      * post-roll retained in each segment, this matches professional audiobook pacing.
      */
     fun computeNaturalBreathMs(current: SentenceSegment, next: SentenceSegment?): Int {
@@ -153,10 +176,10 @@ object AudioStreamProcessor {
     }
 
     /**
-     * Picks a balanced ONNX Runtime CPU thread count for Kokoro-82M so big.LITTLE mobile SoCs
-     * achieve maximum synthesis speed without throttling or starving the audio thread.
+     * Picks an optimal ONNX Runtime CPU thread count for Kokoro-82M: up to 4 threads on 4+ core
+     * mobile SoCs so synthesis stays comfortably ahead of real-time speech even on short headings.
      */
     fun optimalKokoroThreads(availableCores: Int): Int {
-        return minOf(4, maxOf(2, availableCores / 2))
+        return availableCores.coerceIn(2, 4)
     }
 }

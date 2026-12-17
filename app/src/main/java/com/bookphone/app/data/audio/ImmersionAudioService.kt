@@ -12,6 +12,11 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -54,7 +59,7 @@ class ImmersionAudioService : Service() {
     private var noisyReceiverRegistered = false
     private var isInForeground = false
 
-    private var cachedCoverPath: String? = null
+    private var cachedCoverKey: String? = null
     private var cachedCoverBitmap: Bitmap? = null
 
     private val audioController: ImmersionAudioController
@@ -162,14 +167,16 @@ class ImmersionAudioService : Service() {
         }
 
         val current = audioController.state.value
-        val notification = buildNotification(toSignature(current), cachedCoverBitmap)
+        val sig = toSignature(current)
+        val initialArt = cachedCoverBitmap ?: buildEditorialCoverBitmap(current.bookTitle)
+        val notification = buildNotification(sig, initialArt)
         promoteForegroundSafe(notification)
 
         if (!current.isActive) {
             stopServiceCleanly()
         } else {
             syncWakeLock(current.isPlaying)
-            updateMediaSession(toSignature(current), cachedCoverBitmap)
+            updateMediaSession(sig, initialArt)
         }
         return START_NOT_STICKY
     }
@@ -198,7 +205,7 @@ class ImmersionAudioService : Service() {
 
         syncWakeLock(sig.isPlaying)
 
-        val coverBmp = loadCoverIfNeeded(sig.coverPath)
+        val coverBmp = loadCoverOrFallback(sig.coverPath, sig.bookTitle)
         updateMediaSession(sig, coverBmp)
         val notification = buildNotification(sig, coverBmp)
 
@@ -277,33 +284,74 @@ class ImmersionAudioService : Service() {
         )
     }
 
-    private suspend fun loadCoverIfNeeded(coverPath: String?): Bitmap? {
-        if (coverPath.isNullOrBlank()) {
-            cachedCoverPath = null
-            cachedCoverBitmap = null
-            return null
+    private suspend fun loadCoverOrFallback(coverPath: String?, bookTitle: String): Bitmap {
+        val cacheKey = "${coverPath.orEmpty()}|${bookTitle}"
+        if (cacheKey == cachedCoverKey && cachedCoverBitmap != null) {
+            return cachedCoverBitmap!!
         }
-        if (coverPath == cachedCoverPath && cachedCoverBitmap != null) {
-            return cachedCoverBitmap
+        val decoded = if (!coverPath.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(coverPath)
+                    if (!file.exists()) return@runCatching null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                    var sample = 1
+                    while (maxDim / (sample * 2) >= 256) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                }.getOrNull()
+            }
+        } else {
+            null
         }
-        val decoded = withContext(Dispatchers.IO) {
-            runCatching {
-                val file = File(coverPath)
-                if (!file.exists()) return@runCatching null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                var sample = 1
-                while (maxDim / (sample * 2) >= 256) {
-                    sample *= 2
-                }
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
-            }.getOrNull()
+        val resolved = decoded ?: buildEditorialCoverBitmap(bookTitle)
+        cachedCoverKey = cacheKey
+        cachedCoverBitmap = resolved
+        return resolved
+    }
+
+    /**
+     * Generates a rich editorial artwork bitmap for books without an embedded cover image so
+     * Android 13-16 SystemUI MediaStyle always derives a high-contrast dark scrim with crisp white text.
+     */
+    private fun buildEditorialCoverBitmap(bookTitle: String): Bitmap {
+        val size = 256
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                intArrayOf(0xFF2B211C.toInt(), 0xFF4E3427.toInt(), 0xFF8C4E32.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
         }
-        cachedCoverPath = coverPath
-        cachedCoverBitmap = decoded
-        return decoded
+        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
+
+        // Subtle editorial inner border frame
+        val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x55F3D7C4
+            strokeWidth = 3f
+        }
+        canvas.drawRect(18f, 18f, size - 18f, size - 18f, framePaint)
+
+        // Centered serif monogram from book title
+        val monogram = bookTitle.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "B"
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF7ECE3.toInt()
+            textSize = 112f
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val baseline = (size / 2f) - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(monogram, size / 2f, baseline, textPaint)
+        return bmp
     }
 
     private fun formatSubtitle(sig: NotificationSignature): String {
@@ -391,6 +439,8 @@ class ImmersionAudioService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_headphones)
+            .setColor(0xFFC47A53.toInt())
+            .setColorized(true)
             .setContentTitle(sig.bookTitle.ifBlank { "BookPhone Audio" })
             .setContentText(formatSubtitle(sig))
             .setSubText(sig.activeEngineLabel)

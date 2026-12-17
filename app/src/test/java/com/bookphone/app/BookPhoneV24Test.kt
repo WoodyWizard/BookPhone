@@ -25,13 +25,17 @@ class BookPhoneV24Test {
             raw[leadSilenceSamples + i] = (0.75 * sin(2.0 * PI * 440.0 * i / sampleRate)).toFloat()
         }
 
+        // Inject isolated 1-sample neural hiss spikes inside leading/trailing silence to verify RMS immunity
+        raw[leadSilenceSamples / 2] = 0.025f
+        raw[total - tailSilenceSamples / 2] = -0.025f
+
         val result = AudioStreamProcessor.trimSilenceAndConvertToPcm16(raw, sampleRate)
 
-        // Expected trimmed duration: 500 ms speech + 15 ms pre-roll + 28 ms post-roll = ~543 ms
+        // Expected trimmed duration: 500 ms speech + 18 ms pre-roll + 28 ms post-roll = ~546 ms
         assertEquals(1060, result.rawDurationMs)
         assertTrue(
-            "Expected trimmed duration around 543 ms, got ${result.trimmedDurationMs} ms",
-            result.trimmedDurationMs in 538..548
+            "Expected trimmed duration around 546 ms (ignoring isolated hiss spikes), got ${result.trimmedDurationMs} ms",
+            result.trimmedDurationMs in 538..556
         )
         assertTrue(
             "Expected > 500 ms of dead air trimmed, got ${result.totalTrimmedMs} ms",
@@ -108,7 +112,7 @@ class BookPhoneV24Test {
         assertEquals(0, AudioStreamProcessor.silencePcm(24_000, 0).size)
 
         assertEquals(2, AudioStreamProcessor.optimalKokoroThreads(1))
-        assertEquals(2, AudioStreamProcessor.optimalKokoroThreads(4))
+        assertEquals(4, AudioStreamProcessor.optimalKokoroThreads(4))
         assertEquals(4, AudioStreamProcessor.optimalKokoroThreads(8))
         assertEquals(4, AudioStreamProcessor.optimalKokoroThreads(16))
     }

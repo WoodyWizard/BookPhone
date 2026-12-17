@@ -2,7 +2,7 @@
 
 # BookPhone
 
-**An offline-first Android e-book reader built for massive personal libraries (3,000+ books) and effortless English reading immersion.**
+**An offline-first Android e-book reader built for large personal libraries and effortless bilingual reading immersion.**
 
 [![Latest Release](https://img.shields.io/github/v/release/WoodyWizard/BookPhone?style=flat-square&color=b85d3b)](https://github.com/WoodyWizard/BookPhone/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/WoodyWizard/BookPhone/releases/latest)
@@ -133,7 +133,7 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 
 ## Features
 
-### Mega-Library Engine (Built for 3,000+ Books)
+### Large-Library Engine
 - **Wide Format Support:** Native parsers for `FB2`, `FB2.ZIP`, `EPUB`, `PDF` (with both page-rendered and reflow modes), `TXT`, `RTF`, and `HTML`.
 - **Fast Indexing & Automatic Organization:** Parallel background indexing with optional Android All Files Access, language buckets (`All` / `English` / `Russian` / `Other` with cross-language series preserved in both), edition folding (`FB2` + `EPUB` + `AI EN`), author alias unification, and duplicate hygiene cleanup.
 - **Instant Full-Text Search (SQLite FTS5 / FTS4):** Dedicated WAL search index (`bookphone_fts.db`) lets you search forgotten quotes, character names, or scenes across your entire collection in milliseconds and jump directly to the exact chapter and paragraph.

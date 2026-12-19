@@ -76,6 +76,13 @@ class EnglishAiCoach(private val database: BookPhoneDatabase) {
         nextCount
     }
 
+    suspend fun removeWordLookup(rawWord: String, matchedLemma: String) = withContext(Dispatchers.IO) {
+        val keys = collectLookupKeys(rawWord, matchedLemma)
+        if (keys.isNotEmpty()) {
+            dao.deleteWordLookups(keys)
+        }
+    }
+
     suspend fun analyzeSentenceGrammar(
         sentence: String,
         bookId: Long?,
@@ -411,6 +418,33 @@ class EnglishAiCoach(private val database: BookPhoneDatabase) {
         private fun sha256(input: String): String {
             val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
             return bytes.take(16).joinToString("") { "%02x".format(it) }
+        }
+
+        val PASSIVE_UNDERLINE_STOPWORDS: Set<String> = setOf(
+            "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
+            "not", "but", "you", "his", "her", "she", "they", "have", "had", "has",
+            "what", "when", "where", "into", "out", "all", "can", "who", "will"
+        )
+
+        fun collectLookupKeys(rawWord: String, matchedLemma: String): List<String> {
+            val keys = LinkedHashSet<String>()
+            val cleanLemma = matchedLemma.trim().lowercase(Locale.ROOT)
+            if (cleanLemma.isNotBlank()) keys += cleanLemma
+            val cleanRaw = rawWord.trim().lowercase(Locale.ROOT)
+            if (cleanRaw.isNotBlank()) keys += cleanRaw
+            val enClean = EnglishLemmatizer.cleanWord(rawWord)
+            if (enClean.isNotBlank()) keys += enClean
+            EnglishLemmatizer.candidates(rawWord).forEach { if (it.isNotBlank()) keys += it }
+            if (cleanLemma.isNotBlank()) {
+                EnglishLemmatizer.candidates(cleanLemma).forEach { if (it.isNotBlank()) keys += it }
+            }
+            val ruClean = RussianLemmatizer.cleanAndNormalize(rawWord)
+            if (ruClean.isNotBlank()) keys += ruClean
+            RussianLemmatizer.candidates(rawWord).forEach { if (it.isNotBlank()) keys += it }
+            if (cleanLemma.isNotBlank() && RussianLemmatizer.isCyrillicWord(cleanLemma)) {
+                RussianLemmatizer.candidates(cleanLemma).forEach { if (it.isNotBlank()) keys += it }
+            }
+            return keys.toList()
         }
     }
 }

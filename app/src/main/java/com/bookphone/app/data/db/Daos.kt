@@ -299,6 +299,9 @@ interface VocabDao {
     @Query("SELECT * FROM vocab_cards WHERE word = :normalizedWord LIMIT 1")
     suspend fun findByWord(normalizedWord: String): VocabCardEntity?
 
+    @Query("SELECT * FROM vocab_cards WHERE id = :id LIMIT 1")
+    suspend fun findById(id: Long): VocabCardEntity?
+
     @Query("SELECT * FROM vocab_cards ORDER BY createdAt DESC")
     suspend fun getAllCardsSync(): List<VocabCardEntity>
 
@@ -310,6 +313,9 @@ interface VocabDao {
 
     @Query("DELETE FROM vocab_cards WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM vocab_cards WHERE LOWER(word) IN (:keys) OR LOWER(lemma) IN (:keys)")
+    suspend fun deleteByWordsOrLemmas(keys: List<String>)
 }
 
 @Dao
@@ -336,10 +342,10 @@ interface ScanRootDao {
 @Dao
 interface EnglishLearningDao {
 
-    @Query("SELECT * FROM word_lookups")
+    @Query("SELECT * FROM word_lookups ORDER BY lastSeenAt DESC")
     fun observeAllWordLookups(): Flow<List<WordLookupEntity>>
 
-    @Query("SELECT * FROM word_lookups")
+    @Query("SELECT * FROM word_lookups ORDER BY lastSeenAt DESC")
     suspend fun getAllWordLookupsSync(): List<WordLookupEntity>
 
     @Query("SELECT * FROM word_lookups WHERE lemma = :lemma LIMIT 1")
@@ -347,6 +353,15 @@ interface EnglishLearningDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWordLookup(entity: WordLookupEntity)
+
+    @Query("DELETE FROM word_lookups WHERE lemma = :lemma")
+    suspend fun deleteWordLookup(lemma: String)
+
+    @Query("DELETE FROM word_lookups WHERE LOWER(lemma) IN (:lemmas)")
+    suspend fun deleteWordLookups(lemmas: List<String>)
+
+    @Query("DELETE FROM word_lookups")
+    suspend fun clearAllWordLookups()
 
     @Query("SELECT * FROM grammar_analyses ORDER BY createdAt DESC")
     fun observeAllGrammarAnalyses(): Flow<List<GrammarAnalysisEntity>>

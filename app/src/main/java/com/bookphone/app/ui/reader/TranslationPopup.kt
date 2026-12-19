@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FormatClear
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -57,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +96,7 @@ fun TranslationPopupCard(
     onHighlightQuote: () -> Unit = {},
     onJumpToLoreMention: (chapterIndex: Int, charOffset: Int) -> Unit = { _, _ -> },
     onSaveCard: () -> Unit,
+    onUnmarkWord: () -> Unit = {},
     onSpeak: (String) -> Unit,
     onDownloadModel: () -> Unit,
     onDismiss: () -> Unit,
@@ -105,7 +109,8 @@ fun TranslationPopupCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp)
-            .shadow(14.dp, RoundedCornerShape(20.dp)),
+            .shadow(14.dp, RoundedCornerShape(20.dp))
+            .pointerInput(Unit) { detectTapGestures { } },
         shape = RoundedCornerShape(20.dp),
         color = palette.cardBg,
         border = BorderStroke(1.dp, palette.cardBorder)
@@ -765,7 +770,8 @@ fun TranslationPopupCard(
             HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.7f))
             Spacer(Modifier.height(2.dp))
 
-            // Bottom row: < phrase > arrows + Save to Cards
+            // Bottom row: < phrase > arrows + Unmark + Save to Cards
+            val showUnmark = (!result.isPhrase && lookupCount >= 1) || isSavedToVocab
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -787,7 +793,9 @@ fun TranslationPopupCard(
                     Text(
                         text = if (result.isPhrase) "phrase" else "word",
                         fontSize = 11.sp,
-                        color = palette.secondaryText
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     IconButton(
                         onClick = onExpandRight,
@@ -803,36 +811,73 @@ fun TranslationPopupCard(
                     }
                 }
 
-                val highlightSave = !isSavedToVocab && lookupCount >= 2
-                TextButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSaveCard()
-                    },
-                    enabled = result.bestShortTranslation.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isSavedToVocab) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                        contentDescription = null,
-                        tint = when {
-                            isSavedToVocab -> MaterialTheme.colorScheme.tertiary
-                            highlightSave -> palette.accent
-                            else -> palette.text
-                        },
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (isSavedToVocab) "Saved" else "Save to Cards",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (highlightSave) FontWeight.SemiBold else FontWeight.Medium,
-                        color = when {
-                            isSavedToVocab -> MaterialTheme.colorScheme.tertiary
-                            highlightSave -> palette.accent
-                            else -> palette.text
+                    if (showUnmark) {
+                        TextButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onUnmarkWord()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FormatClear,
+                                contentDescription = null,
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "Unmark",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                    )
+                    }
+
+                    val highlightSave = !isSavedToVocab && lookupCount >= 2
+                    TextButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSaveCard()
+                        },
+                        enabled = result.bestShortTranslation.isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSavedToVocab) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                            contentDescription = null,
+                            tint = when {
+                                isSavedToVocab -> MaterialTheme.colorScheme.tertiary
+                                highlightSave -> palette.accent
+                                else -> palette.text
+                            },
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = when {
+                                isSavedToVocab -> "Saved"
+                                showUnmark -> "Save"
+                                else -> "Save to Cards"
+                            },
+                            fontSize = 12.5.sp,
+                            fontWeight = if (highlightSave) FontWeight.SemiBold else FontWeight.Medium,
+                            color = when {
+                                isSavedToVocab -> MaterialTheme.colorScheme.tertiary
+                                highlightSave -> palette.accent
+                                else -> palette.text
+                            },
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }

@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,12 +64,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,11 +121,16 @@ fun ReaderScreen(
     val palette = settings.readerTheme.toPalette()
     val view = LocalView.current
 
+    val hasTranslationOverlay = uiState.translationResult != null ||
+        uiState.activeTextSelection != null ||
+        uiState.activePdfSelection != null
+    val hasDismissibleOverlay = hasTranslationOverlay || uiState.showChrome
+
     // Phone Back gesture/button closes Reader Chrome or active Translation Popup cleanly before exiting the book
     BackHandler(enabled = uiState.showChrome) {
         viewModel.hideChrome()
     }
-    BackHandler(enabled = uiState.translationResult != null) {
+    BackHandler(enabled = hasTranslationOverlay) {
         viewModel.clearTranslation()
     }
 
@@ -348,6 +356,27 @@ fun ReaderScreen(
             }
         }
 
+        // First-tap dismiss barrier: whenever a translation popup or reader chrome panel is open,
+        // tapping anywhere outside it ONLY dismisses the overlay and never translates a word or turns a page.
+        val currentHasTranslation by rememberUpdatedState(hasTranslationOverlay)
+        val currentShowChrome by rememberUpdatedState(uiState.showChrome)
+        if (hasDismissibleOverlay) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                when {
+                                    currentHasTranslation -> viewModel.clearTranslation()
+                                    currentShowChrome -> viewModel.hideChrome()
+                                }
+                            }
+                        )
+                    }
+            )
+        }
+
         // Subtle dismissible "Welcome back · Away X days · Catch up?" zero-spoiler pill
         AnimatedVisibility(
             visible = uiState.awayDaysPrompt != null && !uiState.showChrome && uiState.translationResult == null,
@@ -448,7 +477,9 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) { detectTapGestures { } },
                 color = palette.cardBg.copy(alpha = 0.97f),
                 shadowElevation = 6.dp
             ) {
@@ -588,7 +619,9 @@ fun ReaderScreen(
                 ?: if (uiState.pdfFile != null) "Page ${uiState.currentPdfPage + 1} of ${uiState.pdfPageCount}" else ""
 
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) { detectTapGestures { } },
                 color = palette.cardBg.copy(alpha = 0.97f),
                 shadowElevation = 8.dp
             ) {
@@ -787,6 +820,7 @@ fun ReaderScreen(
                         viewModel.jumpToChapter(ch, off)
                     },
                     onSaveCard = viewModel::saveCurrentTranslationToVocab,
+                    onUnmarkWord = viewModel::unmarkCurrentWord,
                     onSpeak = { viewModel.ttsSpeaker.speakAuto(it) },
                     onDownloadModel = viewModel::downloadOfflineModelAndRetry,
                     onDismiss = viewModel::clearTranslation

@@ -218,6 +218,10 @@ fun PdfReaderView(
                                         onHideChrome()
                                         return@detectTapGestures
                                     }
+                                    if (activeSelection != null) {
+                                        onDismissTranslation()
+                                        return@detectTapGestures
+                                    }
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     val h = size.height.toFloat().coerceAtLeast(1f)
                                     val nx = (tap.x / w).coerceIn(0f, 1f)
@@ -230,11 +234,6 @@ fun PdfReaderView(
                                             onWordTapped(layer, hit.wordIndex, ny)
                                             return@detectTapGestures
                                         }
-                                    }
-
-                                    if (activeSelection != null) {
-                                        onDismissTranslation()
-                                        return@detectTapGestures
                                     }
 
                                     when {

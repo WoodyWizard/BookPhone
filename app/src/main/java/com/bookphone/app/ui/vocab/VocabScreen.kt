@@ -26,9 +26,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FormatClear
+import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -37,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bookphone.app.data.db.VocabCardEntity
+import com.bookphone.app.data.db.WordLookupEntity
 import com.bookphone.app.data.translate.GrammarBreakdown
 import com.bookphone.app.data.translate.OfflineDictionary
 import com.bookphone.app.ui.reader.GrammarAnalysisSheet
@@ -70,14 +75,16 @@ fun VocabScreen(
 ) {
     val allCards by viewModel.allCards.collectAsStateWithLifecycle()
     val filteredCards by viewModel.filteredCards.collectAsStateWithLifecycle()
+    val underlinedLookups by viewModel.underlinedLookups.collectAsStateWithLifecycle()
     val savedGrammars by viewModel.savedGrammarAnalyses.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedBook by viewModel.selectedBookFilter.collectAsStateWithLifecycle()
     val dailyStats by viewModel.dailyStats.collectAsStateWithLifecycle()
 
-    var sectionTab by remember { mutableIntStateOf(0) } // 0 = Vocabulary, 1 = Grammar
+    var sectionTab by remember { mutableIntStateOf(0) } // 0 = Vocabulary, 1 = Underlined, 2 = Grammar
     var openedGrammar by remember { mutableStateOf<GrammarBreakdown?>(null) }
+    var showClearUnderlinedDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -110,43 +117,135 @@ fun VocabScreen(
                     style = MaterialTheme.typography.headlineMedium
                 )
                 Text(
-                    text = "${pluralWords(allCards.size)} · $dueCount due · ${savedGrammars.size} breakdowns",
+                    text = "${pluralWords(allCards.size)} · ${underlinedLookups.size} underlined · $dueCount due",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Sub-tabs: Vocabulary | Grammar X-Ray Cache
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+        // Sub-tabs: Vocabulary | Underlined Taps | Grammar X-Ray Cache
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = sectionTab == 0,
-                onClick = { sectionTab = 0 },
-                label = { Text("Words (${allCards.size})") },
-                shape = RoundedCornerShape(10.dp)
-            )
-            FilterChip(
-                selected = sectionTab == 1,
-                onClick = { sectionTab = 1 },
-                label = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(Icons.Rounded.Psychology, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text("Grammar (${savedGrammars.size})")
-                    }
-                },
-                shape = RoundedCornerShape(10.dp)
-            )
+            item {
+                FilterChip(
+                    selected = sectionTab == 0,
+                    onClick = { sectionTab = 0 },
+                    label = { Text("Words (${allCards.size})", maxLines = 1, softWrap = false) },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            }
+            item {
+                FilterChip(
+                    selected = sectionTab == 1,
+                    onClick = { sectionTab = 1 },
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.FormatUnderlined, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text("Underlined (${underlinedLookups.size})", maxLines = 1, softWrap = false)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            }
+            item {
+                FilterChip(
+                    selected = sectionTab == 2,
+                    onClick = { sectionTab = 2 },
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.Psychology, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text("Grammar (${savedGrammars.size})", maxLines = 1, softWrap = false)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            }
         }
 
         if (sectionTab == 1) {
+            if (underlinedLookups.isEmpty()) {
+                EmptyPlaceholder(
+                    title = "No underlined words",
+                    subtitle = "Words you tap while reading appear here so you can remove accidental underlines individually or all at once."
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Tapped words underlined in books",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showClearUnderlinedDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Rounded.FormatClear, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear all")
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(underlinedLookups, key = { it.lemma }) { item ->
+                        UnderlinedWordRow(
+                            item = item,
+                            onSpeak = { viewModel.ttsSpeaker.speakAuto(item.displayWord.ifBlank { item.lemma }) },
+                            onUnmark = { viewModel.deleteUnderlinedLookup(item) }
+                        )
+                    }
+                }
+            }
+
+            if (showClearUnderlinedDialog) {
+                AlertDialog(
+                    onDismissRequest = { showClearUnderlinedDialog = false },
+                    title = { Text("Clear underlined words?") },
+                    text = {
+                        Text(
+                            "Remove underlines from all ${underlinedLookups.size} tapped words? Your saved flashcards will stay untouched."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showClearUnderlinedDialog = false
+                                viewModel.clearAllUnderlinedLookups()
+                            }
+                        ) {
+                            Text("Clear all")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showClearUnderlinedDialog = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
+            return
+        }
+
+        if (sectionTab == 2) {
             if (savedGrammars.isEmpty()) {
                 EmptyPlaceholder(
                     title = "No saved breakdowns yet",
@@ -555,6 +654,73 @@ private fun SavedGrammarRow(
                     text = item.bookTitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnderlinedWordRow(
+    item: WordLookupEntity,
+    onSpeak: () -> Unit,
+    onUnmark: () -> Unit
+) {
+    val label = item.displayWord.ifBlank { item.lemma }
+    val showLemma = item.lemma.isNotBlank() && !item.lemma.equals(label, ignoreCase = true)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = LiterataFontFamily),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (showLemma) {
+                        Text(
+                            text = "-> ${item.lemma}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = if (item.lookupCount == 1) "Tapped 1x" else "Tapped ${item.lookupCount}x",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onSpeak, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = "Speak",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(onClick = onUnmark, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.FormatClear,
+                    contentDescription = "Remove underline",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

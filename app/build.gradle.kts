@@ -21,8 +21,8 @@ android {
         applicationId = "com.bookphone.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "2.5.0"
+        versionCode = 13
+        versionName = "2.5.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

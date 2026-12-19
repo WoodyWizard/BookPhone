@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bookphone.app.BookPhoneApplication
 import com.bookphone.app.data.db.VocabCardEntity
+import com.bookphone.app.data.db.WordLookupEntity
 import com.bookphone.app.data.prefs.DailyReadingStats
 import com.bookphone.app.data.srs.AnkiExporter
 import com.bookphone.app.data.srs.ReviewGrade
@@ -44,6 +45,29 @@ class VocabViewModel(application: Application) : AndroidViewModel(application) {
 
     val allCards: StateFlow<List<VocabCardEntity>> = vocabDao.observeAllCards()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val underlinedLookups: StateFlow<List<WordLookupEntity>> = combine(
+        englishLearningDao.observeAllWordLookups(),
+        allCards
+    ) { lookups, cards ->
+        val savedKeys = HashSet<String>(cards.size * 2)
+        for (c in cards) {
+            val w = c.word.trim().lowercase()
+            if (w.isNotEmpty()) savedKeys += w
+            val lem = c.lemma.trim().lowercase()
+            if (lem.isNotEmpty()) savedKeys += lem
+        }
+        lookups.filter { item ->
+            val lem = item.lemma.trim().lowercase()
+            val disp = item.displayWord.trim().lowercase()
+            item.lookupCount >= 1 &&
+                lem.length >= 3 &&
+                lem !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS &&
+                disp !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS &&
+                lem !in savedKeys &&
+                disp !in savedKeys
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val savedGrammarAnalyses: StateFlow<List<GrammarBreakdown>> = englishLearningDao
         .observeAllGrammarAnalyses()
@@ -91,7 +115,33 @@ class VocabViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteCard(id: Long) {
-        viewModelScope.launch { vocabDao.deleteById(id) }
+        viewModelScope.launch {
+            val card = vocabDao.findById(id)
+            vocabDao.deleteById(id)
+            if (card != null) {
+                val keys = EnglishAiCoach.collectLookupKeys(card.displayWord, card.lemma)
+                if (keys.isNotEmpty()) {
+                    englishLearningDao.deleteWordLookups(keys)
+                }
+            }
+        }
+    }
+
+    fun deleteUnderlinedLookup(item: WordLookupEntity) {
+        viewModelScope.launch {
+            val keys = EnglishAiCoach.collectLookupKeys(item.displayWord, item.lemma)
+            if (keys.isNotEmpty()) {
+                englishLearningDao.deleteWordLookups(keys)
+            } else {
+                englishLearningDao.deleteWordLookup(item.lemma)
+            }
+        }
+    }
+
+    fun clearAllUnderlinedLookups() {
+        viewModelScope.launch {
+            englishLearningDao.clearAllWordLookups()
+        }
     }
 
     fun startReviewSession(

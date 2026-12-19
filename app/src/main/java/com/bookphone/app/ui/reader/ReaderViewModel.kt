@@ -30,6 +30,7 @@ import com.bookphone.app.data.parser.PdfParser
 import com.bookphone.app.data.prefs.ReaderSettings
 import com.bookphone.app.ui.notes.QuoteHighlightDraft
 import com.bookphone.app.data.translate.ContextualWordMeaning
+import com.bookphone.app.data.translate.EnglishAiCoach
 import com.bookphone.app.data.translate.EnglishLemmatizer
 import com.bookphone.app.data.translate.GrammarBreakdown
 import com.bookphone.app.data.translate.MlKitModelState
@@ -386,7 +387,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleChrome() {
-        _uiState.value = _uiState.value.copy(showChrome = !_uiState.value.showChrome)
+        val st = _uiState.value
+        if (st.translationResult != null || st.activeTextSelection != null || st.activePdfSelection != null) {
+            clearTranslation()
+            return
+        }
+        _uiState.value = st.copy(showChrome = !st.showChrome)
     }
 
     fun hideChrome() {
@@ -1057,10 +1063,6 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private var lastTapMs: Long = 0L
-    private var lastTapBlockId: String = ""
-    private var lastTapWordStart: Int = -1
-
     fun onTextWordTapped(
         blockId: String,
         rawText: String,
@@ -1068,44 +1070,25 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         tapYFraction: Float = 0.4f,
         sourceText: String? = null
     ) {
-        // Auto-duck Immersion Audio immediately when user taps a word to look it up!
-        immersionAudio.pauseForLookup()
-        _uiState.value = _uiState.value.copy(activeBlockSourceText = sourceText)
-
         val state = _uiState.value
-        val existing = state.activeTextSelection
-        val now = System.currentTimeMillis()
+        if (state.activeTextSelection != null || state.activePdfSelection != null || state.translationResult != null) {
+            // First tap outside an open popup only closes it instead of translating the next word.
+            clearTranslation()
+            return
+        }
+        if (state.showChrome) {
+            hideChrome()
+            return
+        }
+
         val fresh = TextSelectionHelper.selectWordAtOffset(blockId, rawText, charOffset) ?: run {
             clearTranslation()
             return
         }
 
-        // Instant zero-lag double-tap on the same word triggers full sentence translation!
-        if (existing != null &&
-            !existing.isMultiWord &&
-            existing.blockId == blockId &&
-            existing.highlightStart == fresh.highlightStart &&
-            (now - lastTapMs) <= 420L &&
-            lastTapBlockId == blockId &&
-            lastTapWordStart == fresh.highlightStart
-        ) {
-            lastTapMs = 0L
-            translateCurrentSentence()
-            return
-        }
-
-        lastTapMs = now
-        lastTapBlockId = blockId
-        lastTapWordStart = fresh.highlightStart
-
-        if (existing != null && existing.blockId == blockId && existing.highlightStart != fresh.highlightStart) {
-            // Second tap on a nearby word in the same block extends selection to a phrase!
-            val extended = TextSelectionHelper.extendSelectionToOffset(existing, blockId, charOffset)
-            if (extended != null) {
-                selectAndTranslateText(extended, anchorTop = tapYFraction >= 0.58f)
-                return
-            }
-        }
+        // Auto-duck Immersion Audio immediately when user taps a word to look it up!
+        immersionAudio.pauseForLookup()
+        _uiState.value = _uiState.value.copy(activeBlockSourceText = sourceText)
         selectAndTranslateText(fresh, anchorTop = tapYFraction >= 0.58f)
     }
 
@@ -1157,16 +1140,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onPdfWordTapped(layer: PdfPageTextLayer, wordIndex: Int, tapYFraction: Float = 0.4f) {
-        val existing = _uiState.value.activePdfSelection
-        val anchorTop = tapYFraction >= 0.58f
-        if (existing != null && existing.pageIndex == layer.pageIndex) {
-            val newStart = minOf(existing.startWordIndex, wordIndex)
-            val newEnd = maxOf(existing.endWordIndex, wordIndex)
-            if (newEnd > newStart && newEnd - newStart <= 10) {
-                selectAndTranslatePdf(existing.copy(startWordIndex = newStart, endWordIndex = newEnd), anchorTop)
-                return
-            }
+        val state = _uiState.value
+        if (state.activePdfSelection != null || state.activeTextSelection != null || state.translationResult != null) {
+            clearTranslation()
+            return
         }
+        if (state.showChrome) {
+            hideChrome()
+            return
+        }
+        val anchorTop = tapYFraction >= 0.58f
         selectAndTranslatePdf(PdfWordSelection(layer.pageIndex, wordIndex, wordIndex, layer), anchorTop)
     }
 
@@ -1222,7 +1205,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun applyTranslationResult(res: TranslationResult) {
         val key = res.sourceText.trim().lowercase()
-        var isSaved = vocabDao.findByWord(key) != null
+        val lemmaKey = res.lemma.trim().lowercase()
+        var isSaved = vocabDao.findByWord(key) != null ||
+            (lemmaKey.isNotEmpty() && lemmaKey != key && vocabDao.findByWord(lemmaKey) != null)
         val lookupCount = if (!res.isPhrase && res.sourceText.isNotBlank()) {
             preferences.recordWordLookupToday()
             _uiState.value.book?.let { b ->
@@ -1363,6 +1348,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             saveTranslationInternal(res)
             _uiState.value = _uiState.value.copy(isCurrentTranslationSaved = true)
+        }
+    }
+
+    fun unmarkCurrentWord() {
+        val res = _uiState.value.translationResult ?: return
+        val keys = EnglishAiCoach.collectLookupKeys(res.sourceText, res.lemma)
+        clearTranslation()
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            englishLearningDao.deleteWordLookups(keys)
+            vocabDao.deleteByWordsOrLemmas(keys)
         }
     }
 

@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +94,7 @@ import com.bookphone.app.data.notes.HighlightMarkerColor
 import com.bookphone.app.data.parser.BookDocument
 import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.prefs.ReaderSettings
+import com.bookphone.app.data.translate.EnglishAiCoach
 import com.bookphone.app.data.translate.EnglishLemmatizer
 import com.bookphone.app.data.translate.WordMemoryLevel
 import com.bookphone.app.ui.theme.LiterataFontFamily
@@ -460,6 +462,7 @@ fun TextReaderView(
                                     onOpenParagraphHighlight = onOpenParagraphHighlight,
                                     onFootnoteTapped = onFootnoteTapped,
                                     onHideChrome = onHideChrome,
+                                    onDismissTranslation = onDismissTranslation,
                                     onPlainAreaTap = {
                                         if (isChromeVisible) onHideChrome()
                                         else if (activeSelection != null) onDismissTranslation()
@@ -849,6 +852,7 @@ private fun ScrollChapterReaderView(
                     onOpenParagraphHighlight = onOpenParagraphHighlight,
                     onFootnoteTapped = onFootnoteTapped,
                     onHideChrome = onHideChrome,
+                    onDismissTranslation = onDismissTranslation,
                     onPlainAreaTap = {
                         if (isChromeVisible) onHideChrome()
                         else if (activeSelection != null) onDismissTranslation()
@@ -919,12 +923,6 @@ private fun ScrollChapterReaderView(
     }
 }
 
-private val SKIP_PASSIVE_LOOKUP_UNDERLINE = setOf(
-    "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
-    "not", "but", "you", "his", "her", "she", "they", "have", "had", "has",
-    "what", "when", "where", "into", "out", "all", "can", "who", "will"
-)
-
 @Composable
 private fun RenderPageItem(
     item: PageItem,
@@ -952,10 +950,13 @@ private fun RenderPageItem(
     onOpenParagraphHighlight: (Int, String, Int) -> Unit = { _, _, _ -> },
     onFootnoteTapped: (String) -> Unit,
     onHideChrome: () -> Unit = {},
+    onDismissTranslation: () -> Unit = {},
     onPlainAreaTap: () -> Unit
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val currentChromeVisible by rememberUpdatedState(isChromeVisible)
+    val currentActiveSelection by rememberUpdatedState(activeSelection)
     when (item) {
         is PageItem.TextBlock -> {
             val topDp = with(density) { item.topPaddingPx.toDp() }
@@ -1002,7 +1003,7 @@ private fun RenderPageItem(
                                         tok.end.coerceIn(0, item.annotated.length)
                                     )
                                     WordMemoryLevel.LOOKED_UP -> {
-                                        if (tok.text.lowercase() !in SKIP_PASSIVE_LOOKUP_UNDERLINE) {
+                                        if (tok.text.lowercase() !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS) {
                                             addStyle(
                                                 SpanStyle(
                                                     background = palette.accent.copy(alpha = 0.06f),
@@ -1133,11 +1134,15 @@ private fun RenderPageItem(
                             .onGloballyPositioned { coords ->
                                 blockTopY = coords.positionInRoot().y
                             }
-                            .pointerInput(item.id, isChromeVisible, oneTapTranslateActive, canPeekParagraph, item.blockIndex, viewportTopY, viewportHeightPx) {
+                            .pointerInput(item.id, oneTapTranslateActive, canPeekParagraph, item.blockIndex, viewportTopY, viewportHeightPx) {
                                 detectTapGestures(
                                     onTap = { offset ->
-                                        if (isChromeVisible) {
+                                        if (currentChromeVisible) {
                                             onHideChrome()
+                                            return@detectTapGestures
+                                        }
+                                        if (currentActiveSelection != null) {
+                                            onDismissTranslation()
                                             return@detectTapGestures
                                         }
                                         val lr = layoutResult ?: return@detectTapGestures
@@ -1156,16 +1161,20 @@ private fun RenderPageItem(
                                         }
                                     },
                                     onLongPress = when {
-                                        canPeekParagraph && !isChromeVisible -> {
+                                        canPeekParagraph -> {
                                             {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onToggleCurtain(item.blockIndex)
+                                                if (!currentChromeVisible && currentActiveSelection == null) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onToggleCurtain(item.blockIndex)
+                                                }
                                             }
                                         }
-                                        !oneTapTranslateActive && !item.isHeading && item.blockIndex >= 0 && !isChromeVisible -> {
+                                        !oneTapTranslateActive && !item.isHeading && item.blockIndex >= 0 -> {
                                             {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onOpenParagraphHighlight(item.blockIndex, item.rawText, item.chapterCharStart)
+                                                if (!currentChromeVisible && currentActiveSelection == null) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onOpenParagraphHighlight(item.blockIndex, item.rawText, item.chapterCharStart)
+                                                }
                                             }
                                         }
                                         else -> null
@@ -1177,9 +1186,15 @@ private fun RenderPageItem(
                                 var dragStartOffset = 0
                                 var lastEndOffset = 0
                                 var dragYFrac = 0.4f
+                                var dragActive = false
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { pos ->
+                                        if (currentChromeVisible || currentActiveSelection != null) {
+                                            dragActive = false
+                                            return@detectDragGesturesAfterLongPress
+                                        }
                                         val lr = layoutResult ?: return@detectDragGesturesAfterLongPress
+                                        dragActive = true
                                         dragStartOffset = lr.getOffsetForPosition(pos)
                                         lastEndOffset = dragStartOffset
                                         dragYFrac = ((blockTopY + pos.y - viewportTopY) / viewportHeightPx.coerceAtLeast(1f))
@@ -1187,13 +1202,16 @@ private fun RenderPageItem(
                                         onWordTapped(item.id, item.rawText, dragStartOffset, dragYFrac, item.sourceText)
                                     },
                                     onDrag = { change, _ ->
+                                        if (!dragActive) return@detectDragGesturesAfterLongPress
                                         val lr = layoutResult ?: return@detectDragGesturesAfterLongPress
                                         val cur = lr.getOffsetForPosition(change.position)
                                         if (cur != lastEndOffset) {
                                             lastEndOffset = cur
                                             onPhraseRangeSelected(item.id, item.rawText, dragStartOffset, cur, dragYFrac)
                                         }
-                                    }
+                                    },
+                                    onDragEnd = { dragActive = false },
+                                    onDragCancel = { dragActive = false }
                                 )
                             }
                     )

@@ -8,10 +8,13 @@ import com.bookphone.app.data.db.BookPhoneDatabase
 import com.bookphone.app.data.db.BookmarkEntity
 import com.bookphone.app.data.db.CharacterVoiceCastEntity
 import com.bookphone.app.data.db.CompanionChatMessageEntity
+import com.bookphone.app.data.db.ContextMeaningEntity
+import com.bookphone.app.data.db.GrammarAnalysisEntity
 import com.bookphone.app.data.db.ParagraphEditEntity
 import com.bookphone.app.data.db.QuoteHighlightEntity
 import com.bookphone.app.data.db.ReaderTheoryEntity
 import com.bookphone.app.data.db.ReadingStatus
+import com.bookphone.app.data.db.SentenceTranslationEntity
 import com.bookphone.app.data.db.VocabCardEntity
 import com.bookphone.app.data.db.WordLookupEntity
 import com.bookphone.app.data.prefs.ReaderPreferences
@@ -150,6 +153,9 @@ class BackupSyncManager(
         val bookKeyById = books.associate { it.id to portableBookKey(it) }
         val vocab = database.vocabDao().getAllCardsSync()
         val lookups = database.englishLearningDao().getAllWordLookupsSync()
+        val contextMeanings = database.englishLearningDao().getAllContextMeaningsSync()
+        val sentenceTranslations = database.englishLearningDao().getAllSentenceTranslationsSync()
+        val grammarAnalyses = database.englishLearningDao().getAllGrammarAnalysesSync()
         val bookmarks = database.bookmarkDao().getAllBookmarksSync()
         val edits = database.companionDao().getAllParagraphEditsSync()
         val theories = database.companionDao().getAllTheoriesSync()
@@ -201,6 +207,8 @@ class BackupSyncManager(
                         put("ipa", c.ipa)
                         put("partOfSpeech", c.partOfSpeech)
                         put("translation", c.translation)
+                        put("contextualTranslation", c.contextualTranslation)
+                        put("contextualNuance", c.contextualNuance)
                         put("contextSentence", c.contextSentence)
                         put("sentenceTranslation", c.sentenceTranslation)
                         put("bookKey", c.bookId?.let { bookKeyById[it] } ?: "")
@@ -313,6 +321,48 @@ class BackupSyncManager(
                     })
                 }
             })
+            put("contextMeanings", JSONArray().apply {
+                for (cm in contextMeanings) {
+                    put(JSONObject().apply {
+                        put("cacheKey", cm.cacheKey)
+                        put("word", cm.word)
+                        put("sentence", cm.sentence)
+                        put("contextualTranslation", cm.contextualTranslation)
+                        put("nuanceExplanation", cm.nuanceExplanation)
+                        put("modelId", cm.modelId)
+                        put("createdAt", cm.createdAt)
+                    })
+                }
+            })
+            put("sentenceTranslations", JSONArray().apply {
+                for (st in sentenceTranslations) {
+                    put(JSONObject().apply {
+                        put("sentenceHash", st.sentenceHash)
+                        put("sentence", st.sentence)
+                        put("translation", st.translation)
+                        put("source", st.source)
+                        put("createdAt", st.createdAt)
+                    })
+                }
+            })
+            put("grammarAnalyses", JSONArray().apply {
+                for (ga in grammarAnalyses) {
+                    put(JSONObject().apply {
+                        put("sentenceHash", ga.sentenceHash)
+                        put("sentence", ga.sentence)
+                        put("bookKey", ga.bookId?.let { bookKeyById[it] } ?: "")
+                        put("bookTitle", ga.bookTitle)
+                        put("naturalTranslation", ga.naturalTranslation)
+                        put("literalMeaning", ga.literalMeaning)
+                        put("tenseName", ga.tenseName)
+                        put("tenseExplanation", ga.tenseExplanation)
+                        put("clausesJson", ga.clausesJson)
+                        put("trickyPartsJson", ga.trickyPartsJson)
+                        put("modelId", ga.modelId)
+                        put("createdAt", ga.createdAt)
+                    })
+                }
+            })
         }
         root.toString(2)
     }
@@ -371,7 +421,16 @@ class BackupSyncManager(
             val inLastRev = obj.optLong("lastReviewedAt", 0L)
             val matchedBookId = byKey[obj.optString("bookKey")]?.id
 
-            if (existing == null || inLastRev > existing.lastReviewedAt || inReps > existing.repetitions) {
+            val inCtxTr = obj.optString("contextualTranslation").trim()
+            val inCtxNuance = obj.optString("contextualNuance").trim()
+            val inSentTr = obj.optString("sentenceTranslation").trim()
+            val enrichesContext = existing != null && (
+                (inCtxTr.isNotBlank() && existing.contextualTranslation.isBlank()) ||
+                    (inCtxNuance.isNotBlank() && existing.contextualNuance.isBlank()) ||
+                    (inSentTr.isNotBlank() && existing.sentenceTranslation.isBlank())
+                )
+
+            if (existing == null || inLastRev > existing.lastReviewedAt || inReps > existing.repetitions || enrichesContext) {
                 database.vocabDao().upsert(
                     VocabCardEntity(
                         id = existing?.id ?: 0L,
@@ -380,9 +439,11 @@ class BackupSyncManager(
                         lemma = obj.optString("lemma", word),
                         ipa = obj.optString("ipa"),
                         partOfSpeech = obj.optString("partOfSpeech"),
-                        translation = obj.optString("translation"),
+                        translation = obj.optString("translation").ifBlank { existing?.translation.orEmpty() },
+                        contextualTranslation = inCtxTr.ifBlank { existing?.contextualTranslation.orEmpty() },
+                        contextualNuance = inCtxNuance.ifBlank { existing?.contextualNuance.orEmpty() },
                         contextSentence = obj.optString("contextSentence").ifBlank { existing?.contextSentence.orEmpty() },
-                        sentenceTranslation = obj.optString("sentenceTranslation").ifBlank { existing?.sentenceTranslation.orEmpty() },
+                        sentenceTranslation = inSentTr.ifBlank { existing?.sentenceTranslation.orEmpty() },
                         bookId = existing?.bookId ?: matchedBookId,
                         bookTitle = obj.optString("bookTitle").ifBlank { existing?.bookTitle.orEmpty() },
                         createdAt = existing?.createdAt ?: obj.optLong("createdAt", System.currentTimeMillis()),
@@ -592,6 +653,80 @@ class BackupSyncManager(
                     )
                 )
                 highlightsMerged++
+            }
+        }
+
+        // 10. Merge Cached Contextual Meanings, Sentence Translations, and Grammar Analyses
+        val cmArr = root.optJSONArray("contextMeanings") ?: JSONArray()
+        for (i in 0 until cmArr.length()) {
+            val obj = cmArr.optJSONObject(i) ?: continue
+            val key = obj.optString("cacheKey").trim()
+            val tr = obj.optString("contextualTranslation").trim()
+            if (key.isBlank() || tr.isBlank()) continue
+            val prev = database.englishLearningDao().getContextMeaning(key)
+            val ts = obj.optLong("createdAt", System.currentTimeMillis())
+            if (prev == null || ts > prev.createdAt) {
+                database.englishLearningDao().upsertContextMeaning(
+                    ContextMeaningEntity(
+                        cacheKey = key,
+                        word = obj.optString("word"),
+                        sentence = obj.optString("sentence"),
+                        contextualTranslation = tr,
+                        nuanceExplanation = obj.optString("nuanceExplanation"),
+                        modelId = obj.optString("modelId"),
+                        createdAt = ts
+                    )
+                )
+            }
+        }
+
+        val stArr = root.optJSONArray("sentenceTranslations") ?: JSONArray()
+        for (i in 0 until stArr.length()) {
+            val obj = stArr.optJSONObject(i) ?: continue
+            val hash = obj.optString("sentenceHash").trim()
+            val tr = obj.optString("translation").trim()
+            if (hash.isBlank() || tr.isBlank()) continue
+            val prev = database.englishLearningDao().getSentenceTranslation(hash)
+            val src = obj.optString("source", "MLKIT")
+            val ts = obj.optLong("createdAt", System.currentTimeMillis())
+            if (prev == null || (src == "AI_GRAMMAR" && prev.source != "AI_GRAMMAR") || ts > prev.createdAt) {
+                database.englishLearningDao().upsertSentenceTranslation(
+                    SentenceTranslationEntity(
+                        sentenceHash = hash,
+                        sentence = obj.optString("sentence"),
+                        translation = tr,
+                        source = src,
+                        createdAt = ts
+                    )
+                )
+            }
+        }
+
+        val gaArr = root.optJSONArray("grammarAnalyses") ?: JSONArray()
+        for (i in 0 until gaArr.length()) {
+            val obj = gaArr.optJSONObject(i) ?: continue
+            val hash = obj.optString("sentenceHash").trim()
+            val nat = obj.optString("naturalTranslation").trim()
+            if (hash.isBlank() || nat.isBlank()) continue
+            val prev = database.englishLearningDao().getGrammarAnalysis(hash)
+            val ts = obj.optLong("createdAt", System.currentTimeMillis())
+            if (prev == null || ts > prev.createdAt) {
+                database.englishLearningDao().upsertGrammarAnalysis(
+                    GrammarAnalysisEntity(
+                        sentenceHash = hash,
+                        sentence = obj.optString("sentence"),
+                        bookId = byKey[obj.optString("bookKey")]?.id,
+                        bookTitle = obj.optString("bookTitle"),
+                        naturalTranslation = nat,
+                        literalMeaning = obj.optString("literalMeaning"),
+                        tenseName = obj.optString("tenseName"),
+                        tenseExplanation = obj.optString("tenseExplanation"),
+                        clausesJson = obj.optString("clausesJson", "[]"),
+                        trickyPartsJson = obj.optString("trickyPartsJson", "[]"),
+                        modelId = obj.optString("modelId"),
+                        createdAt = ts
+                    )
+                )
             }
         }
 

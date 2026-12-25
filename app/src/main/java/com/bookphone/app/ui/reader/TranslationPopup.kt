@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +81,7 @@ fun TranslationPopupCard(
     isSavedToVocab: Boolean,
     lookupCount: Int,
     contextualMeaning: ContextualWordMeaning?,
+    previousContextNotes: List<ContextualWordMeaning> = emptyList(),
     isContextualLoading: Boolean,
     contextualError: String?,
     matchedLore: LoreEntity? = null,
@@ -92,6 +94,7 @@ fun TranslationPopupCard(
     onSelectPhrasal: (String) -> Unit,
     onTranslateSentence: () -> Unit,
     onExplainInContext: () -> Unit,
+    onRefreshInContext: () -> Unit = onExplainInContext,
     onAnalyzeGrammar: () -> Unit,
     onHighlightQuote: () -> Unit = {},
     onJumpToLoreMention: (chapterIndex: Int, charOffset: Int) -> Unit = { _, _ -> },
@@ -474,6 +477,7 @@ fun TranslationPopupCard(
                             }
                             contextualMeaning != null -> {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
@@ -487,8 +491,32 @@ fun TranslationPopupCard(
                                         text = "In context: ${contextualMeaning.contextualTranslation}",
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = palette.text
+                                        color = palette.text,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = palette.accent.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = if (isSavedToVocab) "In card" else "Cached",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.accent,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onRefreshInContext,
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Refresh contextual meaning",
+                                            tint = palette.secondaryText,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                                 if (contextualMeaning.nuanceExplanation.isNotBlank()) {
                                     Spacer(Modifier.height(3.dp))
@@ -504,6 +532,52 @@ fun TranslationPopupCard(
                                 text = contextualError,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Cached contextual notes from earlier sentences (supplements dictionary even in a new sentence!)
+            if (contextualMeaning == null && !isContextualLoading && previousContextNotes.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 7.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.background.copy(alpha = 0.62f),
+                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.22f))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = palette.accent.copy(alpha = 0.85f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Earlier in context: ${previousContextNotes.joinToString(" · ") { it.contextualTranslation }}",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val topNuance = previousContextNotes.firstOrNull()?.nuanceExplanation.orEmpty()
+                        if (topNuance.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = topNuance,
+                                fontSize = 11.5.sp,
+                                color = palette.secondaryText,
+                                lineHeight = 15.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -841,13 +915,14 @@ fun TranslationPopupCard(
                         }
                     }
 
-                    val highlightSave = !isSavedToVocab && lookupCount >= 2
+                    val highlightSave = !isSavedToVocab && (lookupCount >= 2 || contextualMeaning != null)
+                    val canSaveCard = result.bestShortTranslation.isNotBlank() || !contextualMeaning?.contextualTranslation.isNullOrBlank()
                     TextButton(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSaveCard()
                         },
-                        enabled = result.bestShortTranslation.isNotBlank(),
+                        enabled = canSaveCard,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(

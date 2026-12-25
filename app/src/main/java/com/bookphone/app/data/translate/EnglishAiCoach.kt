@@ -4,6 +4,7 @@ import com.bookphone.app.data.booktranslate.OpenAiCompatClient
 import com.bookphone.app.data.db.BookPhoneDatabase
 import com.bookphone.app.data.db.ContextMeaningEntity
 import com.bookphone.app.data.db.GrammarAnalysisEntity
+import com.bookphone.app.data.db.SentenceTranslationEntity
 import com.bookphone.app.data.db.WordLookupEntity
 import com.bookphone.app.data.prefs.AiTranslatorConfig
 import kotlinx.coroutines.Dispatchers
@@ -90,11 +91,11 @@ class EnglishAiCoach(private val database: BookPhoneDatabase) {
         config: AiTranslatorConfig,
         forceRefresh: Boolean = false
     ): Result<GrammarBreakdown> = withContext(Dispatchers.IO) {
-        val cleaned = sentence.trim().replace(Regex("\\s+"), " ")
+        val cleaned = normalizeSentence(sentence)
         if (cleaned.length < 3) {
             return@withContext Result.failure(IllegalArgumentException("Sentence is too short to analyze."))
         }
-        val hash = sha256(cleaned.lowercase(Locale.ROOT))
+        val hash = sentenceCacheHash(cleaned)
 
         if (!forceRefresh) {
             dao.getGrammarAnalysis(hash)?.let { cached ->
@@ -168,25 +169,63 @@ class EnglishAiCoach(private val database: BookPhoneDatabase) {
                         createdAt = System.currentTimeMillis()
                     )
                 )
+                if (parsed.naturalTranslation.isNotBlank()) {
+                    cacheSentenceTranslation(cleaned, parsed.naturalTranslation, source = "AI_GRAMMAR")
+                }
                 Result.success(parsed)
             }
         )
     }
 
-    suspend fun explainWordInContext(
+    suspend fun getCachedContextMeaning(
         wordOrPhrase: String,
-        sentence: String,
-        config: AiTranslatorConfig
-    ): Result<ContextualWordMeaning> = withContext(Dispatchers.IO) {
+        matchedLemma: String,
+        sentence: String
+    ): ContextualWordMeaning? = withContext(Dispatchers.IO) {
         val cleanWord = wordOrPhrase.trim()
-        val cleanSentence = sentence.trim().replace(Regex("\\s+"), " ")
-        if (cleanWord.isBlank() || cleanSentence.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("No sentence context available."))
-        }
-        val key = sha256("${cleanWord.lowercase(Locale.ROOT)}||${cleanSentence.lowercase(Locale.ROOT)}")
+        val cleanSentence = normalizeSentence(sentence)
+        if (cleanWord.isBlank() || cleanSentence.isBlank()) return@withContext null
 
-        dao.getContextMeaning(key)?.let { cached ->
-            return@withContext Result.success(
+        val candidateWords = buildList {
+            add(cleanWord)
+            val lem = matchedLemma.trim()
+            if (lem.isNotBlank() && !lem.equals(cleanWord, ignoreCase = true)) add(lem)
+        }
+        for (w in candidateWords) {
+            val cached = dao.getContextMeaning(contextMeaningCacheKey(w, cleanSentence))
+            if (cached != null) {
+                return@withContext ContextualWordMeaning(
+                    word = cached.word,
+                    sentence = cached.sentence,
+                    contextualTranslation = cached.contextualTranslation,
+                    nuanceExplanation = cached.nuanceExplanation,
+                    modelId = cached.modelId,
+                    fromCache = true
+                )
+            }
+        }
+        null
+    }
+
+    suspend fun getPreviousContextNotesForWord(
+        wordOrPhrase: String,
+        matchedLemma: String,
+        excludeSentence: String
+    ): List<ContextualWordMeaning> = withContext(Dispatchers.IO) {
+        val keys = collectLookupKeys(wordOrPhrase, matchedLemma)
+        if (keys.isEmpty()) return@withContext emptyList()
+        val excludedNorm = normalizeSentence(excludeSentence).lowercase(Locale.ROOT)
+        val seenTranslations = HashSet<String>()
+        dao.getContextMeaningsForWords(keys)
+            .filter { entity ->
+                val normSent = normalizeSentence(entity.sentence).lowercase(Locale.ROOT)
+                val normTr = entity.contextualTranslation.trim().lowercase(Locale.ROOT)
+                normTr.isNotBlank() &&
+                    (excludedNorm.isBlank() || normSent != excludedNorm) &&
+                    seenTranslations.add(normTr)
+            }
+            .take(2)
+            .map { cached ->
                 ContextualWordMeaning(
                     word = cached.word,
                     sentence = cached.sentence,
@@ -195,7 +234,67 @@ class EnglishAiCoach(private val database: BookPhoneDatabase) {
                     modelId = cached.modelId,
                     fromCache = true
                 )
+            }
+    }
+
+    suspend fun getCachedSentenceTranslation(sentence: String): String? = withContext(Dispatchers.IO) {
+        val cleaned = normalizeSentence(sentence)
+        if (cleaned.length < 3) return@withContext null
+        val hash = sentenceCacheHash(cleaned)
+        dao.getGrammarAnalysis(hash)?.naturalTranslation?.trim()?.takeIf { it.isNotBlank() }
+            ?: dao.getSentenceTranslation(hash)?.translation?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun cacheSentenceTranslation(
+        sentence: String,
+        translation: String,
+        source: String = "MLKIT"
+    ) = withContext(Dispatchers.IO) {
+        val cleaned = normalizeSentence(sentence)
+        val cleanTr = translation.trim()
+        if (cleaned.length < 3 || cleanTr.isBlank()) return@withContext
+        val hash = sentenceCacheHash(cleaned)
+        val existing = dao.getSentenceTranslation(hash)
+        if (existing != null && existing.source == "AI_GRAMMAR" && source != "AI_GRAMMAR") {
+            return@withContext
+        }
+        dao.upsertSentenceTranslation(
+            SentenceTranslationEntity(
+                sentenceHash = hash,
+                sentence = cleaned,
+                translation = cleanTr,
+                source = source,
+                createdAt = System.currentTimeMillis()
             )
+        )
+    }
+
+    suspend fun explainWordInContext(
+        wordOrPhrase: String,
+        sentence: String,
+        config: AiTranslatorConfig,
+        forceRefresh: Boolean = false
+    ): Result<ContextualWordMeaning> = withContext(Dispatchers.IO) {
+        val cleanWord = wordOrPhrase.trim()
+        val cleanSentence = normalizeSentence(sentence)
+        if (cleanWord.isBlank() || cleanSentence.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("No sentence context available."))
+        }
+        val key = contextMeaningCacheKey(cleanWord, cleanSentence)
+
+        if (!forceRefresh) {
+            dao.getContextMeaning(key)?.let { cached ->
+                return@withContext Result.success(
+                    ContextualWordMeaning(
+                        word = cached.word,
+                        sentence = cached.sentence,
+                        contextualTranslation = cached.contextualTranslation,
+                        nuanceExplanation = cached.nuanceExplanation,
+                        modelId = cached.modelId,
+                        fromCache = true
+                    )
+                )
+            }
         }
 
         if (!config.isConfigured) {
@@ -418,6 +517,46 @@ class EnglishAiCoach(private val database: BookPhoneDatabase) {
         private fun sha256(input: String): String {
             val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
             return bytes.take(16).joinToString("") { "%02x".format(it) }
+        }
+
+        fun normalizeSentence(sentence: String): String {
+            return sentence.trim().replace(Regex("\\s+"), " ")
+        }
+
+        fun sentenceCacheHash(sentence: String): String {
+            return sha256(normalizeSentence(sentence).lowercase(Locale.ROOT))
+        }
+
+        fun contextMeaningCacheKey(wordOrPhrase: String, sentence: String): String {
+            val w = wordOrPhrase.trim().lowercase(Locale.ROOT)
+            val s = normalizeSentence(sentence).lowercase(Locale.ROOT)
+            return sha256("$w||$s")
+        }
+
+        fun mergeContextualTranslation(
+            existing: String,
+            incoming: String,
+            replaceExisting: Boolean = false
+        ): String {
+            val inc = incoming.trim()
+            val ext = existing.trim()
+            if (inc.isBlank()) return ext
+            if (replaceExisting || ext.isBlank()) return inc
+
+            val existingParts = ext.split(" · ")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            if (existingParts.any { it.equals(inc, ignoreCase = true) }) {
+                val reordered = buildList {
+                    add(inc)
+                    existingParts.forEach { part ->
+                        if (!part.equals(inc, ignoreCase = true)) add(part)
+                    }
+                }
+                return reordered.joinToString(" · ").take(220)
+            }
+            val merged = (listOf(inc) + existingParts).take(4).joinToString(" · ")
+            return if (merged.length <= 220) merged else inc
         }
 
         val PASSIVE_UNDERLINE_STOPWORDS: Set<String> = setOf(

@@ -106,6 +106,7 @@ data class ReaderUiState(
     val isCurrentTranslationSaved: Boolean = false,
     val currentWordLookupCount: Int = 0,
     val contextualMeaning: ContextualWordMeaning? = null,
+    val previousContextNotes: List<ContextualWordMeaning> = emptyList(),
     val isContextualMeaningLoading: Boolean = false,
     val contextualMeaningError: String? = null,
     val showGrammarSheet: Boolean = false,
@@ -1131,11 +1132,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         translateJob?.cancel()
         translateJob = viewModelScope.launch {
             val res = translationEngine.translatePhrase(phrase, sentence)
-            val saved = vocabDao.findByWord(EnglishLemmatizer.cleanWord(res.sourceText)) != null
-            _uiState.value = _uiState.value.copy(
-                translationResult = res,
-                isCurrentTranslationSaved = saved
-            )
+            applyTranslationResult(res)
         }
     }
 
@@ -1203,11 +1200,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun applyTranslationResult(res: TranslationResult) {
+    private suspend fun findMatchingVocabCard(res: TranslationResult): VocabCardEntity? {
         val key = res.sourceText.trim().lowercase()
-        val lemmaKey = res.lemma.trim().lowercase()
-        var isSaved = vocabDao.findByWord(key) != null ||
-            (lemmaKey.isNotEmpty() && lemmaKey != key && vocabDao.findByWord(lemmaKey) != null)
+        val exact = if (key.isNotEmpty()) vocabDao.findByWord(key) else null
+        if (exact != null) return exact
+        val keys = EnglishAiCoach.collectLookupKeys(res.sourceText, res.lemma)
+        return if (keys.isNotEmpty()) vocabDao.findByWordOrLemma(keys) else null
+    }
+
+    private suspend fun applyTranslationResult(res: TranslationResult) {
+        val existingCard = findMatchingVocabCard(res)
+        var isSaved = existingCard != null
         val lookupCount = if (!res.isPhrase && res.sourceText.isNotBlank()) {
             preferences.recordWordLookupToday()
             _uiState.value.book?.let { b ->
@@ -1221,23 +1224,75 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val matchedLore = _uiState.value.book?.let { b ->
             spoilerFreeCompanion.findLoreForTap(b.id, res.sourceText, _uiState.value.currentChapterIndex)
         }
-        if (!isSaved && settings.value.autoSaveTranslatedWords && res.bestShortTranslation.isNotBlank()) {
-            saveTranslationInternal(res)
+
+        // Auto-hydrate cached contextual meaning & sentence translation in 0ms (zero wasted API tokens!)
+        val normCurrentSent = EnglishAiCoach.normalizeSentence(res.contextSentence)
+        var cachedContext = englishAiCoach.getCachedContextMeaning(res.sourceText, res.lemma, res.contextSentence)
+        val prevNotes = englishAiCoach.getPreviousContextNotesForWord(res.sourceText, res.lemma, res.contextSentence).toMutableList()
+        if (existingCard != null && existingCard.contextualTranslation.isNotBlank()) {
+            val cardSameSentence = normCurrentSent.isNotBlank() &&
+                EnglishAiCoach.normalizeSentence(existingCard.contextSentence).equals(normCurrentSent, ignoreCase = true)
+            if (cachedContext == null && cardSameSentence) {
+                cachedContext = ContextualWordMeaning(
+                    word = res.sourceText.trim(),
+                    sentence = res.contextSentence,
+                    contextualTranslation = existingCard.contextualTranslation,
+                    nuanceExplanation = existingCard.contextualNuance,
+                    modelId = "",
+                    fromCache = true
+                )
+            } else if (cachedContext == null && !cardSameSentence) {
+                val alreadyListed = prevNotes.any {
+                    it.contextualTranslation.equals(existingCard.contextualTranslation, ignoreCase = true)
+                }
+                if (!alreadyListed) {
+                    prevNotes.add(
+                        0,
+                        ContextualWordMeaning(
+                            word = existingCard.displayWord,
+                            sentence = existingCard.contextSentence,
+                            contextualTranslation = existingCard.contextualTranslation,
+                            nuanceExplanation = existingCard.contextualNuance,
+                            modelId = "",
+                            fromCache = true
+                        )
+                    )
+                }
+            }
+        }
+
+        val cachedSentenceTr = englishAiCoach.getCachedSentenceTranslation(res.contextSentence)
+            ?: existingCard?.takeIf {
+                it.sentenceTranslation.isNotBlank() &&
+                    normCurrentSent.isNotBlank() &&
+                    EnglishAiCoach.normalizeSentence(it.contextSentence).equals(normCurrentSent, ignoreCase = true)
+            }?.sentenceTranslation
+        val hydratedRes = if (!cachedSentenceTr.isNullOrBlank() && res.sentenceTranslation.isNullOrBlank()) {
+            res.copy(sentenceTranslation = cachedSentenceTr)
+        } else {
+            res
+        }
+
+        if (!isSaved && settings.value.autoSaveTranslatedWords &&
+            (hydratedRes.bestShortTranslation.isNotBlank() || cachedContext != null)
+        ) {
+            saveTranslationInternal(hydratedRes, cachedContext)
             isSaved = true
         }
         contextAiJob?.cancel()
         _uiState.value = _uiState.value.copy(
-            translationResult = res,
+            translationResult = hydratedRes,
             isCurrentTranslationSaved = isSaved,
             currentWordLookupCount = lookupCount,
-            contextualMeaning = null,
+            contextualMeaning = cachedContext,
+            previousContextNotes = prevNotes.take(2),
             isContextualMeaningLoading = false,
             contextualMeaningError = null,
             matchedLoreForTap = matchedLore
         )
     }
 
-    fun explainCurrentWordInContext() {
+    fun explainCurrentWordInContext(forceRefresh: Boolean = false) {
         val res = _uiState.value.translationResult ?: return
         if (res.contextSentence.isBlank() || _uiState.value.isContextualMeaningLoading) return
         contextAiJob?.cancel()
@@ -1249,11 +1304,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val result = englishAiCoach.explainWordInContext(
                 wordOrPhrase = res.sourceText,
                 sentence = res.contextSentence,
-                config = aiConfigPreferences.config.value
+                config = aiConfigPreferences.config.value,
+                forceRefresh = forceRefresh
             )
             result.onSuccess { meaning ->
+                val latestRes = _uiState.value.translationResult ?: res
+                val existingCard = findMatchingVocabCard(latestRes)
+                if (existingCard != null) {
+                    saveTranslationInternal(latestRes, meaning, replaceContext = forceRefresh)
+                }
                 _uiState.value = _uiState.value.copy(
                     contextualMeaning = meaning,
+                    isCurrentTranslationSaved = existingCard != null || _uiState.value.isCurrentTranslationSaved,
                     isContextualMeaningLoading = false,
                     contextualMeaningError = null
                 )
@@ -1290,7 +1352,27 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 forceRefresh = forceRefresh
             )
             result.onSuccess { breakdown ->
+                val natTr = breakdown.naturalTranslation.trim()
+                if (natTr.isNotBlank()) {
+                    englishAiCoach.cacheSentenceTranslation(sentence, natTr, source = "AI_GRAMMAR")
+                }
+                val curRes = _uiState.value.translationResult
+                val sameSentence = curRes != null &&
+                    EnglishAiCoach.normalizeSentence(curRes.contextSentence)
+                        .equals(EnglishAiCoach.normalizeSentence(sentence), ignoreCase = true)
+                val updatedRes = if (sameSentence && natTr.isNotBlank()) {
+                    curRes.copy(sentenceTranslation = natTr)
+                } else {
+                    curRes
+                }
+                if (updatedRes != null && sameSentence && natTr.isNotBlank()) {
+                    val existingCard = findMatchingVocabCard(updatedRes)
+                    if (existingCard != null) {
+                        saveTranslationInternal(updatedRes, _uiState.value.contextualMeaning)
+                    }
+                }
                 _uiState.value = _uiState.value.copy(
+                    translationResult = updatedRes,
                     grammarBreakdown = breakdown,
                     isGrammarLoading = false,
                     grammarError = null
@@ -1319,15 +1401,30 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             translationResult = current.copy(isTranslatingSentence = true)
         )
         viewModelScope.launch {
-            val (translated, needsModel) = translationEngine.translateSentence(current.contextSentence)
+            val cached = englishAiCoach.getCachedSentenceTranslation(current.contextSentence)
+            val (translated, needsModel) = if (!cached.isNullOrBlank()) {
+                cached to false
+            } else {
+                val resPair = translationEngine.translateSentence(current.contextSentence)
+                val freshTr = resPair.first?.trim().orEmpty()
+                if (freshTr.isNotBlank()) {
+                    englishAiCoach.cacheSentenceTranslation(current.contextSentence, freshTr, source = "MLKIT")
+                }
+                resPair
+            }
             val latest = _uiState.value.translationResult ?: return@launch
-            _uiState.value = _uiState.value.copy(
-                translationResult = latest.copy(
-                    isTranslatingSentence = false,
-                    sentenceTranslation = translated,
-                    needsModelDownload = latest.needsModelDownload || needsModel
-                )
+            val updatedRes = latest.copy(
+                isTranslatingSentence = false,
+                sentenceTranslation = translated,
+                needsModelDownload = latest.needsModelDownload || needsModel
             )
+            if (!translated.isNullOrBlank()) {
+                val existingCard = findMatchingVocabCard(updatedRes)
+                if (existingCard != null) {
+                    saveTranslationInternal(updatedRes, _uiState.value.contextualMeaning)
+                }
+            }
+            _uiState.value = _uiState.value.copy(translationResult = updatedRes)
         }
     }
 
@@ -1344,9 +1441,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveCurrentTranslationToVocab() {
         val res = _uiState.value.translationResult ?: return
-        if (res.bestShortTranslation.isBlank()) return
+        val ctx = _uiState.value.contextualMeaning
+        if (res.bestShortTranslation.isBlank() && ctx?.contextualTranslation.isNullOrBlank()) return
         viewModelScope.launch {
-            saveTranslationInternal(res)
+            saveTranslationInternal(res, ctx)
             _uiState.value = _uiState.value.copy(isCurrentTranslationSaved = true)
         }
     }
@@ -1362,20 +1460,58 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun saveTranslationInternal(res: TranslationResult) {
+    private suspend fun saveTranslationInternal(
+        res: TranslationResult,
+        contextual: ContextualWordMeaning? = null,
+        replaceContext: Boolean = false
+    ) {
         val key = res.sourceText.trim().lowercase()
-        val existing = vocabDao.findByWord(key)
+        val existing = findMatchingVocabCard(res)
         val book = _uiState.value.book
+
+        val sameSentence = existing != null &&
+            res.contextSentence.isNotBlank() &&
+            EnglishAiCoach.normalizeSentence(existing.contextSentence)
+                .equals(EnglishAiCoach.normalizeSentence(res.contextSentence), ignoreCase = true)
+
+        val baseTranslation = res.bestShortTranslation
+            .ifBlank { existing?.translation.orEmpty() }
+            .ifBlank { contextual?.contextualTranslation.orEmpty() }
+
+        val mergedCtxTr = if (contextual != null && contextual.contextualTranslation.isNotBlank()) {
+            EnglishAiCoach.mergeContextualTranslation(
+                existing = existing?.contextualTranslation.orEmpty(),
+                incoming = contextual.contextualTranslation,
+                replaceExisting = replaceContext || sameSentence
+            )
+        } else {
+            existing?.contextualTranslation.orEmpty()
+        }
+
+        val mergedCtxNuance = contextual?.nuanceExplanation?.trim()?.takeIf { it.isNotBlank() }
+            ?: existing?.contextualNuance.orEmpty()
+
+        val mergedSentence = when {
+            contextual != null && contextual.sentence.isNotBlank() -> contextual.sentence
+            res.contextSentence.isNotBlank() -> res.contextSentence
+            else -> existing?.contextSentence.orEmpty()
+        }
+
+        val mergedSentenceTr = res.sentenceTranslation?.trim()?.takeIf { it.isNotBlank() }
+            ?: existing?.sentenceTranslation.orEmpty()
+
         val card = VocabCardEntity(
             id = existing?.id ?: 0L,
-            word = key,
-            displayWord = res.sourceText.trim(),
-            lemma = res.lemma,
-            ipa = res.ipa,
-            partOfSpeech = res.bestPartOfSpeech,
-            translation = res.bestShortTranslation,
-            contextSentence = res.contextSentence.ifBlank { existing?.contextSentence.orEmpty() },
-            sentenceTranslation = res.sentenceTranslation ?: existing?.sentenceTranslation.orEmpty(),
+            word = existing?.word?.ifBlank { key } ?: key,
+            displayWord = existing?.displayWord?.ifBlank { res.sourceText.trim() } ?: res.sourceText.trim(),
+            lemma = res.lemma.ifBlank { existing?.lemma.orEmpty() },
+            ipa = res.ipa.ifBlank { existing?.ipa.orEmpty() },
+            partOfSpeech = res.bestPartOfSpeech.ifBlank { existing?.partOfSpeech.orEmpty() },
+            translation = baseTranslation,
+            contextualTranslation = mergedCtxTr,
+            contextualNuance = mergedCtxNuance,
+            contextSentence = mergedSentence,
+            sentenceTranslation = mergedSentenceTr,
             bookId = book?.id ?: existing?.bookId,
             bookTitle = book?.title ?: existing?.bookTitle.orEmpty(),
             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
@@ -1399,6 +1535,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             isCurrentTranslationSaved = false,
             currentWordLookupCount = 0,
             contextualMeaning = null,
+            previousContextNotes = emptyList(),
             isContextualMeaningLoading = false,
             contextualMeaningError = null,
             matchedLoreForTap = null,

@@ -74,6 +74,22 @@ class VocabViewModel(application: Application) : AndroidViewModel(application) {
         .map { list -> list.map { EnglishAiCoach.entityToBreakdown(it, fromCache = true) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val cachedContextByWord: StateFlow<Map<String, String>> = englishLearningDao
+        .observeAllContextMeanings()
+        .map { list ->
+            val out = LinkedHashMap<String, String>()
+            for (item in list) {
+                val tr = item.contextualTranslation.trim()
+                if (tr.isBlank()) continue
+                val keys = EnglishAiCoach.collectLookupKeys(item.word, "")
+                for (k in keys) {
+                    if (k !in out) out[k] = tr
+                }
+            }
+            out
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     fun deleteGrammarAnalysis(sentenceHash: String) {
         viewModelScope.launch { englishLearningDao.deleteGrammarAnalysis(sentenceHash) }
     }
@@ -98,7 +114,10 @@ class VocabViewModel(application: Application) : AndroidViewModel(application) {
             val matchesQuery = q.isEmpty() ||
                 card.displayWord.lowercase().contains(q) ||
                 card.translation.lowercase().contains(q) ||
-                card.contextSentence.lowercase().contains(q)
+                card.contextualTranslation.lowercase().contains(q) ||
+                card.contextualNuance.lowercase().contains(q) ||
+                card.contextSentence.lowercase().contains(q) ||
+                card.sentenceTranslation.lowercase().contains(q)
             matchesBook && matchesQuery
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

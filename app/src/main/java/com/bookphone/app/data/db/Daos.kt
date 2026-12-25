@@ -299,6 +299,9 @@ interface VocabDao {
     @Query("SELECT * FROM vocab_cards WHERE word = :normalizedWord LIMIT 1")
     suspend fun findByWord(normalizedWord: String): VocabCardEntity?
 
+    @Query("SELECT * FROM vocab_cards WHERE LOWER(word) IN (:keys) OR LOWER(lemma) IN (:keys) ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findByWordOrLemma(keys: List<String>): VocabCardEntity?
+
     @Query("SELECT * FROM vocab_cards WHERE id = :id LIMIT 1")
     suspend fun findById(id: Long): VocabCardEntity?
 
@@ -366,6 +369,9 @@ interface EnglishLearningDao {
     @Query("SELECT * FROM grammar_analyses ORDER BY createdAt DESC")
     fun observeAllGrammarAnalyses(): Flow<List<GrammarAnalysisEntity>>
 
+    @Query("SELECT * FROM grammar_analyses ORDER BY createdAt DESC")
+    suspend fun getAllGrammarAnalysesSync(): List<GrammarAnalysisEntity>
+
     @Query("SELECT * FROM grammar_analyses WHERE sentenceHash = :hash LIMIT 1")
     suspend fun getGrammarAnalysis(hash: String): GrammarAnalysisEntity?
 
@@ -375,11 +381,32 @@ interface EnglishLearningDao {
     @Query("DELETE FROM grammar_analyses WHERE sentenceHash = :hash")
     suspend fun deleteGrammarAnalysis(hash: String)
 
+    @Query("SELECT * FROM context_meanings ORDER BY createdAt DESC")
+    fun observeAllContextMeanings(): Flow<List<ContextMeaningEntity>>
+
+    @Query("SELECT * FROM context_meanings ORDER BY createdAt DESC")
+    suspend fun getAllContextMeaningsSync(): List<ContextMeaningEntity>
+
     @Query("SELECT * FROM context_meanings WHERE cacheKey = :cacheKey LIMIT 1")
     suspend fun getContextMeaning(cacheKey: String): ContextMeaningEntity?
 
+    @Query("SELECT * FROM context_meanings WHERE LOWER(word) IN (:words) ORDER BY createdAt DESC LIMIT 5")
+    suspend fun getContextMeaningsForWords(words: List<String>): List<ContextMeaningEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertContextMeaning(entity: ContextMeaningEntity)
+
+    @Query("DELETE FROM context_meanings WHERE cacheKey = :cacheKey")
+    suspend fun deleteContextMeaning(cacheKey: String)
+
+    @Query("SELECT * FROM sentence_translations WHERE sentenceHash = :sentenceHash LIMIT 1")
+    suspend fun getSentenceTranslation(sentenceHash: String): SentenceTranslationEntity?
+
+    @Query("SELECT * FROM sentence_translations ORDER BY createdAt DESC")
+    suspend fun getAllSentenceTranslationsSync(): List<SentenceTranslationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSentenceTranslation(entity: SentenceTranslationEntity)
 }
 
 @Dao

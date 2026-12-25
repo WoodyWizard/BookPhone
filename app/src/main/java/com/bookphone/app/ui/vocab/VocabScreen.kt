@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
@@ -76,6 +77,7 @@ fun VocabScreen(
     val allCards by viewModel.allCards.collectAsStateWithLifecycle()
     val filteredCards by viewModel.filteredCards.collectAsStateWithLifecycle()
     val underlinedLookups by viewModel.underlinedLookups.collectAsStateWithLifecycle()
+    val cachedContextByWord by viewModel.cachedContextByWord.collectAsStateWithLifecycle()
     val savedGrammars by viewModel.savedGrammarAnalyses.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -207,8 +209,11 @@ fun VocabScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(underlinedLookups, key = { it.lemma }) { item ->
+                        val cachedCtx = cachedContextByWord[item.displayWord.trim().lowercase()]
+                            ?: cachedContextByWord[item.lemma.trim().lowercase()].orEmpty()
                         UnderlinedWordRow(
                             item = item,
+                            cachedContext = cachedCtx,
                             onSpeak = { viewModel.ttsSpeaker.speakAuto(item.displayWord.ifBlank { item.lemma }) },
                             onUnmark = { viewModel.deleteUnderlinedLookup(item) }
                         )
@@ -555,12 +560,62 @@ private fun VocabCardRow(
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = card.translation,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Spacer(Modifier.height(6.dp))
+            if (card.contextualTranslation.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(11.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = card.contextualTranslation,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (card.contextualNuance.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = card.contextualNuance,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                if (card.translation.isNotBlank() &&
+                    !card.translation.equals(card.contextualTranslation, ignoreCase = true)
+                ) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = "Dict: ${card.translation}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Text(
+                    text = card.translation,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
 
             if (card.contextSentence.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
@@ -568,6 +623,17 @@ private fun VocabCardRow(
                     text = "\"${card.contextSentence}\"",
                     style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (card.sentenceTranslation.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = card.sentenceTranslation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -663,6 +729,7 @@ private fun SavedGrammarRow(
 @Composable
 private fun UnderlinedWordRow(
     item: WordLookupEntity,
+    cachedContext: String = "",
     onSpeak: () -> Unit,
     onUnmark: () -> Unit
 ) {
@@ -700,6 +767,15 @@ private fun UnderlinedWordRow(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                if (cachedContext.isNotBlank()) {
+                    Text(
+                        text = "In context: $cachedContext",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Text(
                     text = if (item.lookupCount == 1) "Tapped 1x" else "Tapped ${item.lookupCount}x",

@@ -132,6 +132,8 @@ data class VocabCardEntity(
     val ipa: String = "",
     val partOfSpeech: String = "",
     val translation: String,
+    val contextualTranslation: String = "",
+    val contextualNuance: String = "",
     val contextSentence: String = "",
     val sentenceTranslation: String = "",
     val bookId: Long? = null,
@@ -197,6 +199,16 @@ data class ContextMeaningEntity(
     val contextualTranslation: String,
     val nuanceExplanation: String,
     val modelId: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "sentence_translations")
+data class SentenceTranslationEntity(
+    @PrimaryKey
+    val sentenceHash: String,
+    val sentence: String,
+    val translation: String,
+    val source: String = "MLKIT", // MLKIT | AI_GRAMMAR
     val createdAt: Long = System.currentTimeMillis()
 )
 

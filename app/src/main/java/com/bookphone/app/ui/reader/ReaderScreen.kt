@@ -801,6 +801,7 @@ fun ReaderScreen(
                     isSavedToVocab = uiState.isCurrentTranslationSaved,
                     lookupCount = uiState.currentWordLookupCount,
                     contextualMeaning = uiState.contextualMeaning,
+                    previousContextNotes = uiState.previousContextNotes,
                     isContextualLoading = uiState.isContextualMeaningLoading,
                     contextualError = uiState.contextualMeaningError,
                     matchedLore = uiState.matchedLoreForTap,
@@ -812,7 +813,8 @@ fun ReaderScreen(
                     onExpandRight = viewModel::expandSelectionRight,
                     onSelectPhrasal = viewModel::selectPhrasalSuggestion,
                     onTranslateSentence = viewModel::translateCurrentSentence,
-                    onExplainInContext = viewModel::explainCurrentWordInContext,
+                    onExplainInContext = { viewModel.explainCurrentWordInContext(forceRefresh = false) },
+                    onRefreshInContext = { viewModel.explainCurrentWordInContext(forceRefresh = true) },
                     onAnalyzeGrammar = { viewModel.openGrammarAnalysis(forceRefresh = false) },
                     onHighlightQuote = viewModel::openHighlightEditorFromCurrentSelection,
                     onJumpToLoreMention = { ch, off ->

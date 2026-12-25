@@ -31,7 +31,19 @@ object AnkiExporter {
 
             val backParts = mutableListOf<String>()
             val posPrefix = if (card.partOfSpeech.isNotBlank()) "<i>(${escapeHtml(card.partOfSpeech)})</i> " else ""
-            backParts.add("$posPrefix${escapeHtml(card.translation)}")
+            if (card.contextualTranslation.isNotBlank()) {
+                backParts.add("$posPrefix<b>${escapeHtml(card.contextualTranslation)}</b>")
+                if (card.contextualNuance.isNotBlank()) {
+                    backParts.add("<br><span style=\"color:#444\">${escapeHtml(card.contextualNuance)}</span>")
+                }
+                if (card.translation.isNotBlank() &&
+                    !card.translation.equals(card.contextualTranslation, ignoreCase = true)
+                ) {
+                    backParts.add("<br><small style=\"color:#777\">Dict: ${escapeHtml(card.translation)}</small>")
+                }
+            } else {
+                backParts.add("$posPrefix${escapeHtml(card.translation)}")
+            }
             if (card.sentenceTranslation.isNotBlank()) {
                 backParts.add("<br><br><span style=\"color:#555\">${escapeHtml(card.sentenceTranslation)}</span>")
             }

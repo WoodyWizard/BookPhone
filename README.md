@@ -16,9 +16,55 @@
 
 ---
 
-BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, and `HTML` files into a fast, editorial-grade reading library on Android. Read completely offline with instant 1-tap EN-to-RU translation, built-in English & Russian word definitions, personal `i+1` vocabulary matching, gapless screen-off neural audiobooks (Kokoro-82M for English + Piper FP32 with 2.45M-wordform stress G2P for Russian), zero-spoiler AI companion tools, colored margin notes, Obsidian/Anki exports, and conflict-free Syncthing progress sync.
+BookPhone turns a raw folder of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, and `HTML` files into a fast, editorial-grade reading library on Android. Read completely offline with instant 1-tap EN-to-RU translation, built-in English & Russian word definitions, 6-tier RPG lookup underlines, personal `i+1` vocabulary matching, gapless screen-off neural audiobooks (Kokoro-82M for English + Piper FP32 with 2.45M-wordform stress G2P for Russian), full-book zero-spoiler AI analysis (character relationship graph, IDE-style character coloring, chapter pulse & debrief cards, scene timeline), manual + AI Library Curator collections with Taste DNA, colored margin notes, Obsidian/Anki exports, and conflict-free Syncthing progress sync.
 
 ## Screenshots
+
+### Full-Book Zero-Spoiler AI Analysis, Relationship Graph & RPG Tiers (`v3.0.0`)
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/19_v30_reader_light.png" width="210" alt="Reader Warm Paper with Chapter Pulse, Character Ink, RPG Tiers and Debrief" /><br />
+      <sub><b>Chapter Pulse, Character Ink &amp; 6 RPG Tiers</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/20_v30_reader_dark.png" width="210" alt="Reader Night Slate Dark Contrast" /><br />
+      <sub><b>Night Slate: Calibrated Dark Hues</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/22_v30_relationship_graph.png" width="210" alt="Zero-Spoiler Character Relationship Graph" /><br />
+      <sub><b>Zero-Spoiler Graph &amp; Scrubber</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/23_v30_scene_timeline.png" width="210" alt="Companion Scene Timeline" /><br />
+      <sub><b>Read-Chapter Scene Timeline</b></sub>
+    </td>
+  </tr>
+</table>
+
+### Zero-Spoiler Character Tap, RPG Vocab Tiers, AI Curator & Taste DNA
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/21_v30_lore_tap_card.png" width="210" alt="Zero-Spoiler Character Tap Card" /><br />
+      <sub><b>1-Tap Zero-Spoiler Character Card</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/24_v30_vocab_rpg_tiers.png" width="210" alt="Vocab Underlined Sorted by Highest RPG Tier" /><br />
+      <sub><b>RPG Lookup Tiers (Common to Mythic)</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/25_v30_ai_curator.png" width="210" alt="AI Library Curator Reading Roadmap" /><br />
+      <sub><b>AI Library Curator Roadmaps</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/26_v30_taste_dna.png" width="210" alt="Library Taste DNA Analytics" /><br />
+      <sub><b>Library Taste DNA &amp; AI Portrait</b></sub>
+    </td>
+  </tr>
+</table>
 
 ### Library, Full-Text Search & Series Tracker
 
@@ -134,15 +180,17 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 ## Features
 
 ### Large-Library Engine
-- **Wide Format Support:** Native parsers for `FB2`, `FB2.ZIP`, `EPUB`, `PDF` (with both page-rendered and reflow modes), `TXT`, `RTF`, and `HTML`.
+- **Wide Format Support & Smart Chapter Auto-Splitter:** Native parsers for `FB2`, `FB2.ZIP`, `EPUB`, `PDF` (with both page-rendered and reflow modes), `TXT`, `RTF`, and `HTML`, plus automatic chapter recovery (`SmartChapterSplitter`) for poorly indexed giant flat files.
 - **Fast Indexing & Automatic Organization:** Parallel background indexing with optional Android All Files Access, language buckets (`All` / `English` / `Russian` / `Other` with cross-language series preserved in both), edition folding (`FB2` + `EPUB` + `AI EN`), author alias unification, and duplicate hygiene cleanup.
 - **Instant Full-Text Search (SQLite FTS5 / FTS4):** Dedicated WAL search index (`bookphone_fts.db`) lets you search forgotten quotes, character names, or scenes across your entire collection in milliseconds and jump directly to the exact chapter and paragraph.
 - **Series Tracker & Missing-Volume Detector:** Overall cycle progress bar (`Read X of Y`), smart next-book CTA (`Continue #1` / `Start #2`), instant offline gap detection (`Missing #2`, `Missing #4`), ghost volume slots in the series timeline, plus optional FantLab / OpenLibrary bibliography radar.
+- **Collections (Manual + AI), Scale-Aware AI Library Curator & Taste DNA:** Build manual shelves and ordered reading vectors with step notes (100% offline), or launch the **AI Library Curator** with 7 built-in templates (`Philosophy & Ideas`, `English i+1 Ladder`, `Unread Hidden Gems`, `Short Weekend Reads`, `Sci-Fi & Fantasy`, `History & Science`, `Matches My DNA`) and freeform RU/EN questions. Scales cleanly to multi-thousand-book catalogs, keeps 80-90% of picks inside your own library with optional 1-2 missing-classic suggestions, and pairs with **Library Taste DNA** (instant local analytics + optional AI Portrait).
 - **Mood & Vibe Search ("Tonight's Pick"):** Offline keyword/vibe matcher + optional AI curator to pick what to read next.
 
 ### Distraction-Free Editorial Reader & Bilingual Study
-- **4 Reading Themes & Custom Typography:** Warm Paper, Sepia, Night, and AMOLED Black themes, Literata / Georgia / Inter / Dyslexia-friendly fonts, configurable margins and line height, Paged mode with fast page-turn animation, Scroll mode, and Volume-key paging.
-- **Instant 1-Tap EN-to-RU Translation & Offline EN/RU Definitions (100% Offline):** Bundled lemmatized English-Russian dictionary with IPA transcription and phrasal verb hints, **plus 145,000+ English explanatory definitions** (Open English WordNet 2026) and **275,000+ Russian explanatory definitions** (Russian Wiktionary) with stress marks, usage examples, synonyms, and a Russian inflected-form lemmatizer. Also includes phrase expansion (`< word >`), double-tap full-sentence translation via offline ML Kit, and SM-2 spaced-repetition flashcards with Anki `.tsv` export.
+- **4 Reading Themes & Custom Typography:** Warm Paper, Sepia, Night, and AMOLED Black themes, Literata / Georgia / Inter / Dyslexia-friendly fonts, configurable margins and line height, Paged mode with fast page-turn animation, Scroll mode, Volume-key paging, and a first-tap overlay dismiss barrier so dismissing a popup or toolbar never triggers accidental lookups.
+- **Instant 1-Tap EN-to-RU Translation & Offline EN/RU Definitions (100% Offline):** Bundled lemmatized English-Russian dictionary with IPA transcription and phrasal verb hints, **plus 145,000+ English explanatory definitions** (Open English WordNet 2026) and **275,000+ Russian explanatory definitions** (Russian Wiktionary) with stress marks, usage examples, synonyms, and a Russian inflected-form lemmatizer. Also includes phrase expansion (`< word >`), cached full-sentence & contextual meanings that automatically enrich saved flashcards, word `Unmark` controls, and SM-2 spaced-repetition flashcards with Anki `.tsv` export.
+- **6-Tier RPG Word Lookup Frequency Ladder (1..50+ Taps):** Calm editorial colored underlines rendered independently of text ink: `Common (1)` warm neutral hairline -> `Uncommon (2-3)` Sage Green -> `Rare (4-6)` Steel Blue -> `Epic (7-11)` Amethyst Plum -> `Legendary (12-24)` Burnished Gold -> `Mythic (25+)` Rose Crimson with a delicate double hairline. Configurable (`Off` / `Underline` / `Tint`), automatically cleared once a flashcard is `MASTERED`, and sortable by `Highest Tier` in `Cards & Grammar -> Underlined`.
 - **Personal `i+1` Vocabulary Compass:** Computes your active vocabulary size from saved cards, lookup history, and calibrated CEFR baseline (`A2` to `C2`), then profiles your entire English shelf to highlight your ideal `94.5% - 98.5%` comprehension sweet spot.
 - **Full-Book AI Translation, Bilingual Curtain & Paragraph Repair:** Connect any OpenAI-compatible API (OpenRouter, DeepSeek, Gemini, OpenCode, OpenAI) to translate Russian books into literary English or adapt English books to B1/B2/C1 while preserving original paragraphs inside a toggleable Press-to-Peek "Original Curtain" and parallel subtitles. Refine any awkward paragraph manually or with AI without modifying the source file.
 - **Grammar X-Ray & Contextual Nuance:** Analyze tricky English sentences clause-by-clause (tense, literal vs. natural translation, idioms) on demand.
@@ -155,9 +203,11 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 - **Multi-Voice Dialogue Casting (EN & RU):** Automatically splits quoted and Russian dash-prefixed dialogue (`"..."`, `“...”`, `«...»`, `- ...`) from narration, attributes speakers via EN/RU speech verbs and Co-Reader lore, and casts distinct contrasting voices automatically.
 - **Vocab-Aware Pacing & Auto-Duck:** Automatically slows to `0.86x` on English sentences containing your learning/looked-up words and pauses cleanly whenever you tap a word to look it up.
 
-### Zero-Spoiler AI Co-Reader
-- **Strict Spoiler Watermark:** Every AI feature is strictly bounded by your current `(chapterIndex, charOffset)` and never sees a single word ahead of your reading spot.
-- **4-Tab Companion Sheet (`Recap` | `Cast` | `Theories` | `Ask`):** Catch-up briefings ("Previously On..."), interactive character relationship constellation graph with 1-tap jump to first mention, "Did I Call It?" prediction journal, and freeform EN/RU Q&A chat with your book.
+### Independent Full-Book AI Analysis & Zero-Spoiler Co-Reader
+- **Strict Spoiler Watermark & Per-Chapter Snapshots:** Analyze an entire book chapter-by-chapter in the background (with an instant offline cast fallback when no API key is set) while storing immutable per-chapter character snapshots (`<= currentChapterIndex`) so future twists, statuses, or relationships never leak early.
+- **IDE-Style Semantic Character Highlighting (Toggleable):** Softly colors recognized character names directly in book ink (proper-noun guarded, zero background boxes) so names stay visually distinct without clashing with RPG word underlines.
+- **5-Tab Companion Sheet (`Recap` | `Cast` | `Timeline` | `Theories` | `Ask`):** Catch-up briefings ("Previously On..."), interactive character relationship graph with semantic colors, deduplicated edge labels, `Zero-Spoiler Scrubber`, and optional `Presence Map` (`Characters x Chapters`), vertical read-chapter `Scene Timeline`, "Did I Call It?" prediction journal, and freeform EN/RU Q&A chat.
+- **Optional Chapter Pulse & Chapter Debrief Cards:** Toggleable compact chapter intro cards (POV, setting, time, 1-line hook, colored cast chips) and end-of-chapter 3-bullet debriefs right inside the reader.
 
 ### Colored Highlights, Margin Notes, Export & Quote Cards
 - **4 Soft Editorial Markers:** Highlight any sentence or full paragraph in Warm Amber, Soft Sage, Slate Sky, or Dusty Rose with clickable margin notes rendered right below the passage.
@@ -167,7 +217,7 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 
 ### 1-Tap Backup & Syncthing Merge Sync
 - **Portable ZIP Backup & Two-Way Folder Sync:** Export/restore `bookphone-backup-*.zip` or point BookPhone at any Syncthing / local folder for conflict-free newest-timestamp two-way merging (`bookphone-sync.zip`) across phones and tablets.
-- **Cross-Device Matching:** Matches books by content fingerprint and normalized `title|author` across progress, flashcards, lookups, bookmarks, colored quotes, margin notes, paragraph edits, theories, chat history, and character voice casts.
+- **Cross-Device Matching:** Matches books by content fingerprint and normalized `title|author` across progress, flashcards, contextual meanings, sentence translations, lookups, bookmarks, colored quotes, margin notes, paragraph edits, collections, Taste DNA, theories, chat history, and character voice casts.
 
 ---
 
@@ -183,15 +233,17 @@ BookPhone turns a raw folder of thousands of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `T
 
 Grab the latest signed APK from the [Releases](https://github.com/WoodyWizard/BookPhone/releases/latest) page:
 
-- **`BookPhone-v2.5.0-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
-- **`BookPhone-v2.5.0-universal.apk`** (~247 MB) - universal build supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
+- **`BookPhone-v3.0.0-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
+- **`BookPhone-v3.0.0-armeabi-v7a.apk`** (~82 MB) - for 32-bit ARM Android devices.
+- **`BookPhone-v3.0.0-x86_64.apk`** (~103 MB) - for x86_64 tablets, Chromebooks, and emulators.
+- **`BookPhone-v3.0.0-universal.apk`** (~247 MB) - universal build supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 
 ---
 
 ## Tech Stack & Architecture
 
 - **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, Coil 3
-- **Persistence & Search:** Room SQLite (schema v7 with incremental migrations `1 -> 7`), dedicated WAL FTS5/FTS4 full-text index (`bookphone_fts.db`)
+- **Persistence & Search:** Room SQLite (schema v9 with incremental migrations `1 -> 9`), dedicated WAL FTS5/FTS4 full-text index (`bookphone_fts.db`)
 - **Offline ML & Audio:** `sherpa-onnx` (Kokoro-82M EN + Piper VITS FP32 RU with custom `RussianIpaG2p`), `AudioStreamProcessor` (lossless RMS trimming & persistent `AudioTrack`), `ImmersionAudioService` (`MediaSessionCompat` + `PARTIAL_WAKE_LOCK`), Google ML Kit On-Device Translation, gapless Android `TextToSpeech`
 - **Offline Lexical Data:** Open English WordNet 2026 (CC-BY 4.0) & Russian Wiktionary via `kaikki.org` (CC-BY-SA 4.0) for offline EN/RU definitions, `ё` restoration, and 2.45M stressed Russian wordforms
 - **Document Parsers:** Custom streaming parsers for `FB2` / `FB2.ZIP`, `EPUB` (with bilingual sidecar support), `PDF` (`PdfRenderer` + PDFBox reflow), `TXT`, `RTF`, `HTML`
@@ -201,22 +253,22 @@ app/src/main/java/com/bookphone/app/
 ├── data/
 │   ├── audio/          # Kokoro-82M, Russian Piper FP32, RussianIpaG2p, AudioStreamProcessor, ImmersionAudioService
 │   ├── booktranslate/  # OpenAI-compatible client, full-book EPUB translator & difficulty adapter
-│   ├── companion/      # Zero-Spoiler Co-Reader, digests, character lore, free Q&A chat
-│   ├── db/             # Room entities, DAOs, BookPhoneDatabase (v7 migrations)
+│   ├── companion/      # Full-book BookAnalysisManager, Zero-Spoiler snapshots, CharacterSemanticPalette, Q&A chat
+│   ├── db/             # Room entities, DAOs, BookPhoneDatabase (v9 migrations)
 │   ├── lexical/        # Personal i+1 Vocabulary Compass & frequency rank scorer
 │   ├── notes/          # 4 highlight markers, Obsidian/Anki QuoteExporter, PNG QuoteCardGenerator
-│   ├── parser/         # FB2, EPUB, PDF, TXT, RTF, HTML loaders & metadata normalizer
+│   ├── parser/         # FB2, EPUB, PDF, TXT, RTF, HTML loaders, SmartChapterSplitter & normalizer
 │   ├── search/         # Dedicated WAL SQLite FTS5/FTS4 full-text search engine
-│   ├── smartlib/       # Edition folding, hygiene report, Vibe search, SeriesTrackerEngine
+│   ├── smartlib/       # Edition folding, hygiene report, Vibe search, SeriesTrackerEngine, LibraryCuratorEngine
 │   ├── sync/           # 1-Tap ZIP Backup & conflict-free Syncthing two-way merge
-│   └── translate/      # Offline EN-RU dict, EN/RU definitions DB, EN/RU lemmatizers, ML Kit, Grammar X-Ray
+│   └── translate/      # Offline EN-RU dict, EN/RU definitions DB, WordLookupTier, ML Kit, Grammar X-Ray & context cache
 └── ui/
     ├── home/           # Home dashboard, reading streak, Tonight's Pick, i+1 Compass entry
-    ├── library/        # Library tabs, FTS search UI, Series tracker, Hygiene & Translation sheets
+    ├── library/        # Library tabs, Collections, AI Curator, Taste DNA, FTS search, Series tracker & Hygiene sheets
     ├── notes/          # Global Quotes & Notes feed, Highlight Editor, Quote Card Studio
-    ├── reader/         # Paged/Scroll/PDF reader, 1-tap popup, Audio mini-bar, Companion sheets
+    ├── reader/         # Paged/Scroll/PDF reader, RPG tier underlines, character ink, Chapter cards, Companion sheets
     ├── settings/       # Themes, folders, Backup & Sync, API config, Kokoro & ML Kit managers
-    └── vocab/          # Spaced-repetition flashcards & Grammar archive
+    └── vocab/          # Spaced-repetition flashcards, RPG-tiered Underlined list & Grammar archive
 ```
 
 ---

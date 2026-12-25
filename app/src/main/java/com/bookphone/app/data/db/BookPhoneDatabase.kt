@@ -29,9 +29,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ParagraphEditEntity::class,
         CompanionChatMessageEntity::class,
         CharacterVoiceCastEntity::class,
-        QuoteHighlightEntity::class
+        QuoteHighlightEntity::class,
+        BookCollectionEntity::class,
+        BookCollectionItemEntity::class,
+        LibraryTasteProfileEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class BookPhoneDatabase : RoomDatabase() {
@@ -42,6 +45,7 @@ abstract class BookPhoneDatabase : RoomDatabase() {
     abstract fun englishLearningDao(): EnglishLearningDao
     abstract fun companionDao(): CompanionDao
     abstract fun quoteHighlightDao(): QuoteHighlightDao
+    abstract fun collectionDao(): CollectionDao
 
     companion object {
         @Volatile
@@ -336,6 +340,76 @@ abstract class BookPhoneDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN chapterTitle TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN povCharacter TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN settingLocation TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN settingTime TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN sceneHook TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN debriefBulletsJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE chapter_digests ADD COLUMN presentCharactersJson TEXT NOT NULL DEFAULT '[]'")
+
+                db.execSQL("ALTER TABLE lore_entities ADD COLUMN colorSlot INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE lore_entities ADD COLUMN faction TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE lore_entities ADD COLUMN roleTag TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE lore_entities ADD COLUMN chapterSnapshotsJson TEXT NOT NULL DEFAULT '[]'")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS book_collections (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        title TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        accentColorKey TEXT NOT NULL,
+                        isOrderedRoadmap INTEGER NOT NULL,
+                        isAiGenerated INTEGER NOT NULL,
+                        sourcePrompt TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_collections_updatedAt ON book_collections(updatedAt)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS book_collection_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        collectionId INTEGER NOT NULL,
+                        bookId INTEGER,
+                        orderIndex INTEGER NOT NULL,
+                        stepTag TEXT NOT NULL,
+                        rationale TEXT NOT NULL,
+                        missingTitle TEXT NOT NULL,
+                        missingAuthor TEXT NOT NULL,
+                        addedAt INTEGER NOT NULL,
+                        FOREIGN KEY(collectionId) REFERENCES book_collections(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_collection_items_collectionId ON book_collection_items(collectionId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_collection_items_bookId ON book_collection_items(bookId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_collection_items_collectionId_orderIndex ON book_collection_items(collectionId, orderIndex)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS library_taste_profile (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        archetype TEXT NOT NULL,
+                        summaryRu TEXT NOT NULL,
+                        summaryEn TEXT NOT NULL,
+                        favoriteThemesJson TEXT NOT NULL,
+                        blindSpotsJson TEXT NOT NULL,
+                        bookCountSnapshot INTEGER NOT NULL,
+                        modelId TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): BookPhoneDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -350,7 +424,8 @@ abstract class BookPhoneDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

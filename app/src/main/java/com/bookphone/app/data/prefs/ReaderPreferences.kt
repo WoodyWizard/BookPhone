@@ -25,6 +25,12 @@ enum class AppThemeMode(val displayName: String) {
     DARK("Dark")
 }
 
+enum class WordTierHighlightMode(val label: String) {
+    OFF("Off"),
+    UNDERLINE("Underline"),
+    UNDERLINE_TINT("Tint")
+}
+
 data class DailyReadingStats(
     val dateIso: String = "",
     val readingSecondsToday: Int = 0,
@@ -60,7 +66,12 @@ data class ReaderSettings(
     val multiVoiceCasting: Boolean = true,
     val syncFolderUri: String = "",
     val syncFolderName: String = "",
-    val lastSyncAt: Long = 0L
+    val lastSyncAt: Long = 0L,
+    // v3.0 RPG Word Lookup Tiers, Semantic Character Highlighting & Optional Chapter Cards
+    val wordTierMode: WordTierHighlightMode = WordTierHighlightMode.UNDERLINE,
+    val highlightCharacterNames: Boolean = true,
+    val showChapterIntroCard: Boolean = false,
+    val showChapterDebriefCard: Boolean = false
 )
 
 class ReaderPreferences(context: Context) {
@@ -156,6 +167,9 @@ class ReaderPreferences(context: Context) {
         val lastDark = prefs.getString("last_dark_reader_theme", ReaderThemeMode.NIGHT_SLATE.name)
             ?.let { runCatching { ReaderThemeMode.valueOf(it) }.getOrNull() }
             ?: ReaderThemeMode.NIGHT_SLATE
+        val wordTierMode = prefs.getString("word_tier_mode", WordTierHighlightMode.UNDERLINE.name)
+            ?.let { runCatching { WordTierHighlightMode.valueOf(it) }.getOrNull() }
+            ?: WordTierHighlightMode.UNDERLINE
 
         return ReaderSettings(
             readerTheme = theme,
@@ -179,7 +193,11 @@ class ReaderPreferences(context: Context) {
             multiVoiceCasting = prefs.getBoolean("multi_voice_casting", true),
             syncFolderUri = prefs.getString("sync_folder_uri", "").orEmpty(),
             syncFolderName = prefs.getString("sync_folder_name", "").orEmpty(),
-            lastSyncAt = prefs.getLong("last_sync_at", 0L)
+            lastSyncAt = prefs.getLong("last_sync_at", 0L),
+            wordTierMode = wordTierMode,
+            highlightCharacterNames = prefs.getBoolean("highlight_character_names", true),
+            showChapterIntroCard = prefs.getBoolean("show_chapter_intro_card", false),
+            showChapterDebriefCard = prefs.getBoolean("show_chapter_debrief_card", false)
         )
     }
 
@@ -233,6 +251,10 @@ class ReaderPreferences(context: Context) {
             .putString("sync_folder_uri", next.syncFolderUri)
             .putString("sync_folder_name", next.syncFolderName)
             .putLong("last_sync_at", next.lastSyncAt)
+            .putString("word_tier_mode", next.wordTierMode.name)
+            .putBoolean("highlight_character_names", next.highlightCharacterNames)
+            .putBoolean("show_chapter_intro_card", next.showChapterIntroCard)
+            .putBoolean("show_chapter_debrief_card", next.showChapterDebriefCard)
             .apply()
     }
 }

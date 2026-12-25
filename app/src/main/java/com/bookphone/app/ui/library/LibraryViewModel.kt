@@ -11,8 +11,12 @@ import androidx.lifecycle.viewModelScope
 import com.bookphone.app.BookPhoneApplication
 import com.bookphone.app.data.booktranslate.BookTransformMode
 import com.bookphone.app.data.booktranslate.BookTranslationJobState
+import com.bookphone.app.data.companion.BookAnalysisJobState
 import com.bookphone.app.data.db.AuthorSummary
+import com.bookphone.app.data.db.BookCollectionEntity
+import com.bookphone.app.data.db.BookCollectionItemEntity
 import com.bookphone.app.data.db.BookEntity
+import com.bookphone.app.data.db.LibraryTasteProfileEntity
 import com.bookphone.app.data.db.ReadingStatus
 import com.bookphone.app.data.db.ScanRootEntity
 import com.bookphone.app.data.db.SeriesBibliographyEntity
@@ -30,10 +34,14 @@ import com.bookphone.app.data.search.FullTextHit
 import com.bookphone.app.data.search.FullTextIndexProgress
 import com.bookphone.app.data.smartlib.AuthorAliasGroup
 import com.bookphone.app.data.smartlib.ConciergeScope
+import com.bookphone.app.data.smartlib.CuratedRoadmapDraft
+import com.bookphone.app.data.smartlib.CuratorTemplate
 import com.bookphone.app.data.smartlib.FoldedBookEntry
 import com.bookphone.app.data.smartlib.LengthPreference
+import com.bookphone.app.data.smartlib.LibraryCuratorEngine
 import com.bookphone.app.data.smartlib.LibraryHygieneReport
 import com.bookphone.app.data.smartlib.LibraryIntelligence
+import com.bookphone.app.data.smartlib.LocalTasteDna
 import com.bookphone.app.data.smartlib.MetadataEnricher
 import com.bookphone.app.data.smartlib.ReadingVibe
 import com.bookphone.app.data.smartlib.SeriesTrackerEngine
@@ -60,6 +68,7 @@ enum class LibraryTab(val label: String) {
     AUTHORS("Authors"),
     SERIES("Series"),
     ALL_BOOKS("Books"),
+    COLLECTIONS("Collections"),
     TRANSLATED("Translated"),
     SHELVES("Shelves")
 }
@@ -146,11 +155,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val englishLearningDao = app.database.englishLearningDao()
     private val scanRootDao = app.database.scanRootDao()
     private val companionDao = app.database.companionDao()
+    private val collectionDao = app.database.collectionDao()
+    private val quoteHighlightDao = app.database.quoteHighlightDao()
     private val scanner = app.scanner
     val lexicalCompass = app.lexicalCompassEngine
     val fullTextSearchEngine = app.fullTextSearchEngine
     val backupSyncManager = app.backupSyncManager
     val translationManager = app.bookTranslationManager
+    val bookAnalysisManager = app.bookAnalysisManager
+    val libraryCurator = app.libraryCuratorEngine
     val aiConfigPreferences = app.aiConfigPreferences
     val preferences = app.preferences
 
@@ -158,6 +171,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val compassScanProgress: StateFlow<CompassScanProgress> = lexicalCompass.scanProgress
     val fullTextIndexProgress: StateFlow<FullTextIndexProgress> = fullTextSearchEngine.progress
     val translationJobs: StateFlow<Map<Long, BookTranslationJobState>> = translationManager.jobs
+    val bookAnalysisJobs: StateFlow<Map<Long, BookAnalysisJobState>> = bookAnalysisManager.jobs
     val aiConfig: StateFlow<AiTranslatorConfig> = aiConfigPreferences.config
     val readerSettings: StateFlow<ReaderSettings> = preferences.settings
     val dailyStats: StateFlow<DailyReadingStats> = preferences.dailyStats
@@ -170,6 +184,59 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     val allBooks: StateFlow<List<BookEntity>> = bookDao.observeAllBooks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val booksById: StateFlow<Map<Long, BookEntity>> = allBooks
+        .map { list -> list.associateBy { it.id } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val collections: StateFlow<List<BookCollectionEntity>> = collectionDao.observeAllCollections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCollectionItems: StateFlow<List<BookCollectionItemEntity>> = collectionDao.observeAllItems()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val collectionItemsByCollection: StateFlow<Map<Long, List<BookCollectionItemEntity>>> = allCollectionItems
+        .map { list -> list.groupBy { it.collectionId } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val tasteProfile: StateFlow<LibraryTasteProfileEntity?> = collectionDao.observeTasteProfile()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val allQuotes = quoteHighlightDao.observeAllHighlights()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val localTasteDna: StateFlow<LocalTasteDna> = combine(
+        allBooks,
+        allQuotes,
+        vocabDao.observeTotalCount(),
+        readerSettings
+    ) { books, quotes, vocabCount, st ->
+        LibraryCuratorEngine.computeLocalTasteDna(
+            allBooks = books,
+            quotes = quotes,
+            vocabCardsCount = vocabCount,
+            estimatedVocabSize = st.estimatedVocabSize
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LocalTasteDna())
+
+    private val _curatorDraft = MutableStateFlow<CuratedRoadmapDraft?>(null)
+    val curatorDraft: StateFlow<CuratedRoadmapDraft?> = _curatorDraft.asStateFlow()
+
+    private val _isCuratingRoadmap = MutableStateFlow(false)
+    val isCuratingRoadmap: StateFlow<Boolean> = _isCuratingRoadmap.asStateFlow()
+
+    private val _curatorError = MutableStateFlow<String?>(null)
+    val curatorError: StateFlow<String?> = _curatorError.asStateFlow()
+
+    private val _isGeneratingTasteAi = MutableStateFlow(false)
+    val isGeneratingTasteAi: StateFlow<Boolean> = _isGeneratingTasteAi.asStateFlow()
+
+    private val _tasteAiError = MutableStateFlow<String?>(null)
+    val tasteAiError: StateFlow<String?> = _tasteAiError.asStateFlow()
 
     val aiTranslatedBooks: StateFlow<List<BookEntity>> = bookDao.observeAiTranslatedBooks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -951,6 +1018,189 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             bookDao.deleteByRoot(rootId)
             scanRootDao.deleteById(rootId)
+        }
+    }
+
+    // ---- v3.0 Full-Book AI Analysis, Collections, AI Library Curator & Taste DNA ----
+
+    fun startFullBookAnalysis(book: BookEntity, forceRebuild: Boolean = false) {
+        bookAnalysisManager.startFullBookAnalysis(
+            book = book,
+            config = aiConfigPreferences.config.value,
+            forceRebuild = forceRebuild
+        )
+    }
+
+    fun cancelFullBookAnalysis(bookId: Long) {
+        bookAnalysisManager.cancelAnalysis(bookId)
+    }
+
+    fun dismissBookAnalysisJob(bookId: Long) {
+        bookAnalysisManager.dismissJob(bookId)
+    }
+
+    fun observeBookAnalysisChapterCount(bookId: Long): Flow<Int> =
+        companionDao.observeDigests(bookId).map { it.size }
+
+    fun createManualCollection(
+        title: String,
+        description: String,
+        accentKey: String,
+        isOrdered: Boolean,
+        initialBookId: Long? = null
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val colId = collectionDao.upsertCollection(
+                BookCollectionEntity(
+                    title = title.trim(),
+                    description = description.trim(),
+                    accentColorKey = accentKey,
+                    isOrderedRoadmap = isOrdered,
+                    isAiGenerated = false,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            if (initialBookId != null) {
+                collectionDao.upsertItem(
+                    BookCollectionItemEntity(
+                        collectionId = colId,
+                        bookId = initialBookId,
+                        orderIndex = 0,
+                        addedAt = now
+                    )
+                )
+            }
+        }
+    }
+
+    fun deleteCollection(collectionId: Long) {
+        viewModelScope.launch {
+            collectionDao.deleteCollectionById(collectionId)
+        }
+    }
+
+    fun addBookToCollection(collectionId: Long, bookId: Long, rationale: String = "", stepTag: String = "") {
+        viewModelScope.launch {
+            val existing = collectionDao.getItemsForCollectionSync(collectionId)
+            if (existing.any { it.bookId == bookId }) return@launch
+            val nextOrder = (existing.maxOfOrNull { it.orderIndex } ?: -1) + 1
+            collectionDao.upsertItem(
+                BookCollectionItemEntity(
+                    collectionId = collectionId,
+                    bookId = bookId,
+                    orderIndex = nextOrder,
+                    stepTag = stepTag,
+                    rationale = rationale
+                )
+            )
+            collectionDao.touchCollection(collectionId)
+        }
+    }
+
+    fun toggleBookInCollection(collectionId: Long, bookId: Long, currentlyMember: Boolean) {
+        if (currentlyMember) {
+            viewModelScope.launch {
+                collectionDao.deleteBookFromCollection(collectionId, bookId)
+                collectionDao.touchCollection(collectionId)
+            }
+        } else {
+            addBookToCollection(collectionId, bookId)
+        }
+    }
+
+    fun removeCollectionItem(collectionId: Long, itemId: Long) {
+        viewModelScope.launch {
+            collectionDao.deleteItemById(itemId)
+            collectionDao.touchCollection(collectionId)
+        }
+    }
+
+    fun moveCollectionItem(collectionId: Long, itemId: Long, moveUp: Boolean) {
+        viewModelScope.launch {
+            val items = collectionDao.getItemsForCollectionSync(collectionId).toMutableList()
+            val idx = items.indexOfFirst { it.id == itemId }
+            if (idx < 0) return@launch
+            val targetIdx = if (moveUp) idx - 1 else idx + 1
+            if (targetIdx !in items.indices) return@launch
+            val tmp = items[idx]
+            items[idx] = items[targetIdx]
+            items[targetIdx] = tmp
+            items.forEachIndexed { newOrd, it ->
+                collectionDao.updateItemOrder(it.id, newOrd)
+            }
+            collectionDao.touchCollection(collectionId)
+        }
+    }
+
+    fun updateCollectionItemNote(collectionId: Long, itemId: Long, rationale: String, stepTag: String) {
+        viewModelScope.launch {
+            collectionDao.updateItemNote(itemId, rationale, stepTag)
+            collectionDao.touchCollection(collectionId)
+        }
+    }
+
+    fun generateCuratedRoadmap(
+        template: CuratorTemplate?,
+        customQuestion: String,
+        languageFilter: String?,
+        includeMissing: Boolean
+    ) {
+        if (_isCuratingRoadmap.value) return
+        viewModelScope.launch {
+            _isCuratingRoadmap.value = true
+            _curatorError.value = null
+            val res = libraryCurator.curateRoadmap(
+                allBooks = allBooks.value,
+                compassScores = compassScores.value,
+                quotes = allQuotes.value,
+                tasteDna = localTasteDna.value,
+                tasteProfile = tasteProfile.value,
+                template = template,
+                customQuestion = customQuestion,
+                languageFilter = languageFilter,
+                includeMissingSuggestions = includeMissing,
+                config = aiConfigPreferences.config.value
+            )
+            res.onSuccess { draft ->
+                _curatorDraft.value = draft
+                _isCuratingRoadmap.value = false
+            }.onFailure { err ->
+                _curatorError.value = err.message ?: "Could not build roadmap"
+                _isCuratingRoadmap.value = false
+            }
+        }
+    }
+
+    fun saveCuratedRoadmap(draft: CuratedRoadmapDraft) {
+        viewModelScope.launch {
+            libraryCurator.saveRoadmapAsCollection(draft)
+            _curatorDraft.value = null
+            _curatorError.value = null
+        }
+    }
+
+    fun clearCuratorDraft() {
+        _curatorDraft.value = null
+        _curatorError.value = null
+    }
+
+    fun generateAiTastePortrait() {
+        if (_isGeneratingTasteAi.value) return
+        viewModelScope.launch {
+            _isGeneratingTasteAi.value = true
+            _tasteAiError.value = null
+            val res = libraryCurator.generateAiTastePortrait(
+                allBooks = allBooks.value,
+                quotes = allQuotes.value,
+                dna = localTasteDna.value,
+                config = aiConfigPreferences.config.value
+            )
+            res.onFailure { err ->
+                _tasteAiError.value = err.message ?: "Could not generate AI taste portrait"
+            }
+            _isGeneratingTasteAi.value = false
         }
     }
 

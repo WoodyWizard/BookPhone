@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bookphone.app.data.companion.CharacterSemanticPalette
 import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.translate.SimplifyLevel
 import com.bookphone.app.ui.notes.QuoteCardStudioSheet
@@ -118,7 +119,19 @@ fun ReaderScreen(
     val audioState by viewModel.audioState.collectAsStateWithLifecycle()
     val kokoroState by viewModel.kokoroState.collectAsStateWithLifecycle()
     val russianPiperState by viewModel.russianPiperState.collectAsStateWithLifecycle()
+    val bookAnalysisJobs by viewModel.bookAnalysisJobs.collectAsStateWithLifecycle()
     val palette = settings.readerTheme.toPalette()
+    val activeAnalysisJob = uiState.book?.id?.let { bookAnalysisJobs[it] }
+    val characterHighlightMap = remember(uiState.loreEntities, uiState.currentChapterIndex, palette.isDark) {
+        CharacterSemanticPalette.buildCharacterHighlightMap(
+            entities = uiState.loreEntities,
+            maxChapter = uiState.currentChapterIndex,
+            isDark = palette.isDark
+        )
+    }
+    val currentChapterDigest = remember(uiState.chapterDigests, uiState.currentChapterIndex) {
+        uiState.chapterDigests.firstOrNull { it.chapterIndex == uiState.currentChapterIndex }
+    }
     val view = LocalView.current
 
     val hasTranslationOverlay = uiState.translationResult != null ||
@@ -321,6 +334,8 @@ fun ReaderScreen(
                     oneTapTranslateActive = uiState.oneTapTranslateActive,
                     activeSelection = uiState.activeTextSelection,
                     wordMemoryMap = wordMemoryMap,
+                    characterHighlightMap = characterHighlightMap,
+                    currentChapterDigest = currentChapterDigest,
                     audioHighlight = audioHighlight,
                     bilingualPeekMode = settings.bilingualPeekMode,
                     bilingualShowAllSubtitles = settings.bilingualShowAllSubtitles,
@@ -351,6 +366,7 @@ fun ReaderScreen(
                     onToggleChrome = viewModel::toggleChrome,
                     onHideChrome = viewModel::hideChrome,
                     onDismissTranslation = viewModel::clearTranslation,
+                    onOpenCompanion = { viewModel.openCompanionSheet() },
                     onOpenNextBookInSeries = onOpenAnotherBook
                 )
             }
@@ -928,6 +944,8 @@ fun ReaderScreen(
             isRecapLoading = uiState.isRecapLoading,
             recapError = uiState.recapError,
             digestProgress = uiState.digestProgress,
+            analysisJob = activeAnalysisJob,
+            chapterDigests = uiState.chapterDigests,
             loreEntities = uiState.loreEntities,
             mysteries = uiState.mysteries,
             theories = uiState.theories,
@@ -935,6 +953,12 @@ fun ReaderScreen(
             chatMessages = uiState.chatMessages,
             isSendingChat = uiState.isSendingChat,
             chatError = uiState.chatError,
+            highlightCharacterNames = settings.highlightCharacterNames,
+            onToggleHighlightCharacters = { enabled ->
+                viewModel.preferences.update { it.copy(highlightCharacterNames = enabled) }
+            },
+            onStartFullBookAnalysis = { viewModel.startFullBookAnalysis(forceRebuild = false) },
+            onCancelFullBookAnalysis = viewModel::cancelFullBookAnalysis,
             onSelectRecapScope = viewModel::selectRecapScope,
             onSelectRecapLanguage = viewModel::selectRecapLanguage,
             onGenerateRecap = viewModel::generateRecap,

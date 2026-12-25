@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -67,10 +68,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bookphone.app.data.companion.CharacterSemanticPalette
 import com.bookphone.app.data.db.LoreEntity
 import com.bookphone.app.data.translate.ContextualWordMeaning
 import com.bookphone.app.data.translate.MlKitModelState
 import com.bookphone.app.data.translate.TranslationResult
+import com.bookphone.app.data.translate.WordLookupTier
 import com.bookphone.app.ui.theme.LiterataFontFamily
 import com.bookphone.app.ui.theme.ReaderPalette
 
@@ -178,9 +181,11 @@ fun TranslationPopupCard(
                             )
                         }
                         if (lookupCount >= 2) {
+                            val tier = WordLookupTier.fromLookupCount(lookupCount)
+                            val tierColor = tier.accentColor(palette.isDark)
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = palette.accent.copy(alpha = 0.14f)
+                                color = tierColor.copy(alpha = 0.16f)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
@@ -190,14 +195,14 @@ fun TranslationPopupCard(
                                     Icon(
                                         imageVector = Icons.Rounded.History,
                                         contentDescription = null,
-                                        tint = palette.accent,
+                                        tint = tierColor,
                                         modifier = Modifier.size(11.dp)
                                     )
                                     Text(
-                                        text = "Looked up ${lookupCount}x",
+                                        text = "${tier.label} · ${lookupCount}x",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = palette.accent
+                                        color = tierColor
                                     )
                                 }
                             }
@@ -655,13 +660,14 @@ fun TranslationPopupCard(
 
             // Zero-Spoiler "Who Is This?" Lore Tap-Card (instant 0ms Room match up to current chapter)
             if (matchedLore != null) {
+                val loreColor = CharacterSemanticPalette.colorForEntity(matchedLore, palette.isDark)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
                     shape = RoundedCornerShape(12.dp),
-                    color = palette.accent.copy(alpha = 0.11f),
-                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.34f))
+                    color = loreColor.copy(alpha = 0.11f),
+                    border = BorderStroke(0.75.dp, loreColor.copy(alpha = 0.36f))
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
@@ -674,16 +680,17 @@ fun TranslationPopupCard(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Explore,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(14.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(loreColor)
                                 )
+                                val subtitleTag = matchedLore.roleTag.ifBlank { matchedLore.category }
                                 Text(
-                                    text = "${matchedLore.canonicalName} · ${matchedLore.category}",
+                                    text = "${matchedLore.canonicalName} · $subtitleTag",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.text
@@ -692,7 +699,7 @@ fun TranslationPopupCard(
                             Text(
                                 text = "Zero-spoiler",
                                 fontSize = 10.sp,
-                                color = palette.accent,
+                                color = loreColor,
                                 fontWeight = FontWeight.Medium
                             )
                         }

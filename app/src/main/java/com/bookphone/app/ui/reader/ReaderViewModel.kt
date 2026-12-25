@@ -7,6 +7,7 @@ import com.bookphone.app.BookPhoneApplication
 import com.bookphone.app.data.audio.AudioPlaybackState
 import com.bookphone.app.data.audio.KokoroModelState
 import com.bookphone.app.data.audio.RussianPiperPackState
+import com.bookphone.app.data.companion.BookAnalysisJobState
 import com.bookphone.app.data.companion.CompanionDigestProgress
 import com.bookphone.app.data.companion.MysteryItem
 import com.bookphone.app.data.companion.RecapLanguage
@@ -14,6 +15,7 @@ import com.bookphone.app.data.companion.RecapScope
 import com.bookphone.app.data.db.BookEntity
 import com.bookphone.app.data.db.BookFormat
 import com.bookphone.app.data.db.BookmarkEntity
+import com.bookphone.app.data.db.ChapterDigestEntity
 import com.bookphone.app.data.db.CompanionChatMessageEntity
 import com.bookphone.app.data.db.LoreEntity
 import com.bookphone.app.data.db.ParagraphEditEntity
@@ -37,6 +39,7 @@ import com.bookphone.app.data.translate.MlKitModelState
 import com.bookphone.app.data.translate.ParagraphRepairPreset
 import com.bookphone.app.data.translate.SimplifyLevel
 import com.bookphone.app.data.translate.TranslationResult
+import com.bookphone.app.data.translate.WordMemoryEntry
 import com.bookphone.app.data.translate.WordMemoryLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,6 +135,7 @@ data class ReaderUiState(
     val isRecapLoading: Boolean = false,
     val recapError: String? = null,
     val digestProgress: CompanionDigestProgress? = null,
+    val chapterDigests: List<ChapterDigestEntity> = emptyList(),
     val loreEntities: List<LoreEntity> = emptyList(),
     val mysteries: List<MysteryItem> = emptyList(),
     val theories: List<ReaderTheoryEntity> = emptyList(),
@@ -168,6 +172,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val passageSimplifier = app.passageSimplifier
     private val paragraphRepairService = app.paragraphRepairService
     private val spoilerFreeCompanion = app.spoilerFreeCompanion
+    private val bookAnalysisManager = app.bookAnalysisManager
     val kokoroModelManager = app.kokoroModelManager
     val russianPiperModelManager = app.russianPiperModelManager
     val immersionAudio = app.immersionAudioController
@@ -180,15 +185,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val audioState: StateFlow<AudioPlaybackState> = immersionAudio.state
     val kokoroState: StateFlow<KokoroModelState> = kokoroModelManager.state
     val russianPiperState: StateFlow<RussianPiperPackState> = russianPiperModelManager.state
+    val bookAnalysisJobs: StateFlow<Map<Long, BookAnalysisJobState>> = bookAnalysisManager.jobs
 
-    val wordMemoryMap: StateFlow<Map<String, WordMemoryLevel>> = combine(
+    val wordMemoryMap: StateFlow<Map<String, WordMemoryEntry>> = combine(
         englishLearningDao.observeAllWordLookups(),
         vocabDao.observeAllCards()
     ) { lookups, cards ->
-        val map = HashMap<String, WordMemoryLevel>(lookups.size + cards.size * 2)
+        val lookupCounts = HashMap<String, Int>(lookups.size)
+        val map = HashMap<String, WordMemoryEntry>(lookups.size + cards.size * 2)
         for (l in lookups) {
             if (l.lookupCount >= 1) {
-                map[l.lemma.lowercase(Locale.ROOT)] = WordMemoryLevel.LOOKED_UP
+                val lk = l.lemma.lowercase(Locale.ROOT)
+                lookupCounts[lk] = maxOf(lookupCounts[lk] ?: 0, l.lookupCount)
+                map[lk] = WordMemoryEntry(WordMemoryLevel.LOOKED_UP, l.lookupCount)
             }
         }
         for (c in cards) {
@@ -198,9 +207,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 WordMemoryLevel.LEARNING
             }
             val w = c.word.trim().lowercase(Locale.ROOT)
-            if (w.isNotEmpty() && !w.contains(' ')) map[w] = level
             val lem = c.lemma.trim().lowercase(Locale.ROOT)
-            if (lem.isNotEmpty() && !lem.contains(' ')) map[lem] = level
+            val count = maxOf(lookupCounts[w] ?: 0, lookupCounts[lem] ?: 0, 1)
+            if (w.isNotEmpty() && !w.contains(' ')) map[w] = WordMemoryEntry(level, count)
+            if (lem.isNotEmpty() && !lem.contains(' ')) map[lem] = WordMemoryEntry(level, count)
         }
         map
     }
@@ -217,6 +227,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var bookmarksJob: Job? = null
     private var highlightsJob: Job? = null
     private var companionLoreJob: Job? = null
+    private var companionDigestsJob: Job? = null
     private var companionTheoriesJob: Job? = null
     private var companionChatJob: Job? = null
     private var paragraphEditsJob: Job? = null
@@ -275,6 +286,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     loreEntities = visibleLore
                 )
                 immersionAudio.prepareCastForBook(bookId, visibleLore)
+            }
+        }
+        companionDigestsJob?.cancel()
+        companionDigestsJob = viewModelScope.launch {
+            companionDao.observeDigests(bookId).collect { allDigests ->
+                val maxCh = _uiState.value.currentChapterIndex
+                _uiState.value = _uiState.value.copy(
+                    chapterDigests = allDigests.filter { it.chapterIndex <= maxCh }
+                )
             }
         }
 
@@ -340,8 +360,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     localCast.forEach { companionDao.upsertLore(it) }
                     companionDao.getLoreUpToSync(book.id, startChapter)
                 }
+                val initialDigests = companionDao.getDigestsUpTo(book.id, startChapter)
                 val initialMysteries = spoilerFreeCompanion.loadOpenMysteriesUpTo(book.id, startChapter)
-                immersionAudio.prepareCastForBook(book.id, initialLore)
+                immersionAudio.prepareCastForBook(bookId, initialLore)
                 _uiState.value = ReaderUiState(
                     isLoading = false,
                     book = book,
@@ -352,6 +373,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     bookmarks = _uiState.value.bookmarks,
                     oneTapTranslateActive = initialTranslateOn,
                     awayDaysPrompt = daysAway,
+                    chapterDigests = initialDigests,
                     loreEntities = initialLore,
                     mysteries = initialMysteries,
                     theories = _uiState.value.theories,
@@ -444,12 +466,28 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private fun refreshCompanionCachesForChapter(bookId: Long, maxChapter: Int) {
         viewModelScope.launch {
             val lore = companionDao.getLoreUpToSync(bookId, maxChapter)
+            val digests = companionDao.getDigestsUpTo(bookId, maxChapter)
             val mysteries = spoilerFreeCompanion.loadOpenMysteriesUpTo(bookId, maxChapter)
             _uiState.value = _uiState.value.copy(
                 loreEntities = lore,
+                chapterDigests = digests,
                 mysteries = mysteries
             )
         }
+    }
+
+    fun startFullBookAnalysis(forceRebuild: Boolean = false) {
+        val book = _uiState.value.book ?: return
+        bookAnalysisManager.startFullBookAnalysis(
+            book = book,
+            config = aiConfigPreferences.config.value,
+            forceRebuild = forceRebuild
+        )
+    }
+
+    fun cancelFullBookAnalysis() {
+        val book = _uiState.value.book ?: return
+        bookAnalysisManager.cancelAnalysis(book.id)
     }
 
     // ---- v2.1 Toggleable Bilingual Press-to-Peek Curtain & Single-Paragraph Repair ----
@@ -1002,7 +1040,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 document = doc,
                 chapterIndex = _uiState.value.currentChapterIndex,
                 startBlockIndex = firstVisibleBlock,
-                wordMemoryProvider = { wordMemoryMap.value },
+                wordMemoryProvider = { wordMemoryMap.value.mapValues { it.value.level } },
                 loreEntities = _uiState.value.loreEntities,
                 bookTitle = book?.title.orEmpty(),
                 bookAuthor = book?.authorNormalized.orEmpty(),

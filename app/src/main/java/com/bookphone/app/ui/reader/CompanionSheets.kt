@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,21 +31,26 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -63,7 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,11 +84,15 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bookphone.app.data.companion.BookAnalysisJobState
+import com.bookphone.app.data.companion.BookAnalysisPhase
+import com.bookphone.app.data.companion.CharacterSemanticPalette
 import com.bookphone.app.data.companion.CompanionDigestProgress
 import com.bookphone.app.data.companion.MysteryItem
 import com.bookphone.app.data.companion.RecapLanguage
 import com.bookphone.app.data.companion.RecapScope
 import com.bookphone.app.data.companion.SpoilerFreeCompanion
+import com.bookphone.app.data.db.ChapterDigestEntity
 import com.bookphone.app.data.db.CompanionChatMessageEntity
 import com.bookphone.app.data.db.LoreEntity
 import com.bookphone.app.data.db.ReaderTheoryEntity
@@ -96,6 +108,7 @@ import kotlin.math.sin
 enum class CompanionTab(val label: String) {
     RECAP("Recap"),
     CONSTELLATION("Cast"),
+    TIMELINE("Timeline"),
     THEORIES("Theories"),
     ASK("Ask")
 }
@@ -114,6 +127,8 @@ fun ZeroSpoilerCompanionSheet(
     isRecapLoading: Boolean,
     recapError: String?,
     digestProgress: CompanionDigestProgress?,
+    analysisJob: BookAnalysisJobState? = null,
+    chapterDigests: List<ChapterDigestEntity> = emptyList(),
     loreEntities: List<LoreEntity>,
     mysteries: List<MysteryItem>,
     theories: List<ReaderTheoryEntity>,
@@ -121,6 +136,10 @@ fun ZeroSpoilerCompanionSheet(
     chatMessages: List<CompanionChatMessageEntity> = emptyList(),
     isSendingChat: Boolean = false,
     chatError: String? = null,
+    highlightCharacterNames: Boolean = true,
+    onToggleHighlightCharacters: (Boolean) -> Unit = {},
+    onStartFullBookAnalysis: () -> Unit = {},
+    onCancelFullBookAnalysis: () -> Unit = {},
     onSelectRecapScope: (RecapScope) -> Unit,
     onSelectRecapLanguage: (RecapLanguage) -> Unit,
     onGenerateRecap: () -> Unit,
@@ -224,16 +243,91 @@ fun ZeroSpoilerCompanionSheet(
                 }
             }
 
+            // Full-Book AI Analysis status / trigger bar
+            if (analysisJob != null && analysisJob.isActive) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.accent.copy(alpha = 0.12f),
+                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.32f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Analyzing book: Ch. ${analysisJob.currentChapter}/${analysisJob.totalChapters.coerceAtLeast(1)} (${analysisJob.charactersFound} cast)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = onCancelFullBookAnalysis, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = palette.secondaryText, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { analysisJob.progress.coerceIn(0.02f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                            color = palette.accent
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.background.copy(alpha = 0.62f),
+                    border = BorderStroke(0.75.dp, palette.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (chapterDigests.isNotEmpty()) {
+                                    "Book Intelligence · ${chapterDigests.size} ch. indexed"
+                                } else {
+                                    "Full-Book AI Analysis"
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text
+                            )
+                            Text(
+                                text = "Spoiler-locked at Ch. ${currentChapterIndex + 1} · Characters, graph & timeline",
+                                fontSize = 11.sp,
+                                color = palette.secondaryText
+                            )
+                        }
+                        TextButton(
+                            onClick = onStartFullBookAnalysis,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (chapterDigests.size >= totalChapters) "Re-analyze" else "Analyze", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             // Tab selector pills
-            Row(
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                CompanionTab.entries.forEach { tab ->
+                items(CompanionTab.entries) { tab ->
                     val selected = activeTab == tab
                     Surface(
                         modifier = Modifier
-                            .weight(1f)
                             .clip(RoundedCornerShape(11.dp))
                             .clickable { activeTab = tab },
                         shape = RoundedCornerShape(11.dp),
@@ -241,16 +335,16 @@ fun ZeroSpoilerCompanionSheet(
                         border = if (selected) null else BorderStroke(0.75.dp, palette.cardBorder)
                     ) {
                         Box(
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 13.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = tab.label,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) Color.White else palette.text,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                         }
                     }
@@ -349,13 +443,31 @@ fun ZeroSpoilerCompanionSheet(
                 CompanionTab.CONSTELLATION -> {
                     CharacterConstellationTab(
                         entities = loreEntities,
+                        chapterDigests = chapterDigests,
                         currentChapterIndex = currentChapterIndex,
                         palette = palette,
+                        highlightCharacterNames = highlightCharacterNames,
+                        onToggleHighlightCharacters = onToggleHighlightCharacters,
                         onSyncDigests = onSyncDigests,
-                        isSyncing = digestProgress != null,
+                        isSyncing = digestProgress != null || analysisJob?.isActive == true,
                         onJumpToPosition = { ch, off ->
                             onDismiss()
                             onJumpToPosition(ch, off)
+                        }
+                    )
+                }
+
+                CompanionTab.TIMELINE -> {
+                    SceneTimelineTab(
+                        chapterDigests = chapterDigests,
+                        loreEntities = loreEntities,
+                        currentChapterIndex = currentChapterIndex,
+                        palette = palette,
+                        isAnalyzing = analysisJob?.isActive == true,
+                        onStartAnalysis = onStartFullBookAnalysis,
+                        onJumpToChapter = { ch ->
+                            onDismiss()
+                            onJumpToPosition(ch, 0)
                         }
                     )
                 }
@@ -517,7 +629,7 @@ fun ZeroSpoilerCompanionSheet(
                                     ) {
                                         Text(
                                             text = if (paidOff) {
-                                                "Theory Paid Off · Ch. ${theory.resolvedChapter!! + 1}"
+                                                "Theory Paid Off · Ch. ${theory.resolvedChapter + 1}"
                                             } else {
                                                 "Logged at Ch. ${theory.chapterIndex + 1}"
                                             },
@@ -775,30 +887,70 @@ private data class GraphNodePos(
 @Composable
 private fun CharacterConstellationTab(
     entities: List<LoreEntity>,
+    chapterDigests: List<ChapterDigestEntity>,
     currentChapterIndex: Int,
     palette: ReaderPalette,
+    highlightCharacterNames: Boolean,
+    onToggleHighlightCharacters: (Boolean) -> Unit,
     onSyncDigests: () -> Unit,
     isSyncing: Boolean,
     onJumpToPosition: (Int, Int) -> Unit
 ) {
     var scrubbedChapter by remember(currentChapterIndex) { mutableIntStateOf(currentChapterIndex) }
+    var showPresenceHeatmap by remember { mutableStateOf(false) }
     val visibleEntities = remember(entities, scrubbedChapter) {
-        entities.filter { it.firstChapter <= scrubbedChapter }.take(16)
+        entities.filter { it.firstChapter <= scrubbedChapter }.take(18)
+    }
+    val resolvedSnapshots = remember(visibleEntities, scrubbedChapter) {
+        visibleEntities.associate { ent ->
+            ent.id to CharacterSemanticPalette.resolveAtChapter(ent, scrubbedChapter)
+        }
     }
     var selectedEntityId by remember(visibleEntities) {
         mutableStateOf(visibleEntities.firstOrNull()?.id)
     }
     val selectedEntity = visibleEntities.firstOrNull { it.id == selectedEntityId } ?: visibleEntities.firstOrNull()
+    val selectedSnap = selectedEntity?.let { resolvedSnapshots[it.id] }
+
+    // Sub-mode switcher: Graph | Presence Map + quick "Color Names" toggle
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FilterChip(
+            selected = !showPresenceHeatmap,
+            onClick = { showPresenceHeatmap = false },
+            label = { Text("Graph", fontSize = 11.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) },
+            shape = RoundedCornerShape(10.dp)
+        )
+        FilterChip(
+            selected = showPresenceHeatmap,
+            onClick = { showPresenceHeatmap = true },
+            label = { Text("Presence Map", fontSize = 11.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(14.dp)) },
+            shape = RoundedCornerShape(10.dp)
+        )
+        Spacer(Modifier.weight(1f))
+        FilterChip(
+            selected = highlightCharacterNames,
+            onClick = { onToggleHighlightCharacters(!highlightCharacterNames) },
+            label = { Text("Color Names", fontSize = 11.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(13.dp)) },
+            shape = RoundedCornerShape(10.dp)
+        )
+    }
 
     // Chapter timeline scrubber (Ch. 1 .. Current Ch.)
-    if (currentChapterIndex > 0) {
+    if (currentChapterIndex > 0 && !showPresenceHeatmap) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Timeline Scrubber",
+                    text = "Zero-Spoiler Scrubber",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.secondaryText
@@ -838,15 +990,117 @@ private fun CharacterConstellationTab(
                     color = palette.secondaryText
                 )
                 OutlinedButton(onClick = onSyncDigests, enabled = !isSyncing) {
-                    Text(if (isSyncing) "Syncing..." else "Scan & Sync Cast")
+                    Text(if (isSyncing) "Analyzing..." else "Scan & Sync Cast")
                 }
             }
         }
         return
     }
 
-    // Deterministic spring-force constellation layout
-    val nodePositions = remember(visibleEntities) { computeForceDirectedLayout(visibleEntities) }
+    // Optional Character Presence Heatmap (Chapters x Cast, spoiler-capped at currentChapterIndex)
+    if (showPresenceHeatmap) {
+        val readDigests = remember(chapterDigests, currentChapterIndex) {
+            chapterDigests.filter { it.chapterIndex <= currentChapterIndex }.sortedBy { it.chapterIndex }
+        }
+        val topCharacters = remember(visibleEntities) {
+            visibleEntities.filter { it.category.equals("CHARACTER", ignoreCase = true) }.take(12)
+        }
+        if (readDigests.isEmpty() || topCharacters.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = palette.background.copy(alpha = 0.62f)
+            ) {
+                Text(
+                    text = "Run \"Analyze\" above to build the spoiler-free chapter presence map.",
+                    fontSize = 12.5.sp,
+                    color = palette.secondaryText,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = palette.background.copy(alpha = 0.8f),
+                border = BorderStroke(0.75.dp, palette.cardBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Character",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.secondaryText,
+                            modifier = Modifier.width(104.dp)
+                        )
+                        readDigests.forEach { d ->
+                            Text(
+                                text = "C${d.chapterIndex + 1}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.secondaryText,
+                                modifier = Modifier
+                                    .width(26.dp)
+                                    .clickable { onJumpToPosition(d.chapterIndex, 0) }
+                            )
+                        }
+                    }
+                    topCharacters.forEach { chEnt ->
+                        val cColor = CharacterSemanticPalette.colorForEntity(chEnt, palette.isDark)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.width(104.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(cColor))
+                                Text(
+                                    text = chEnt.canonicalName,
+                                    fontSize = 11.5.sp,
+                                    color = palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            readDigests.forEach { d ->
+                                val presentList = CharacterSemanticPalette.parseStringListJson(d.presentCharactersJson)
+                                val present = presentList.any { it.equals(chEnt.canonicalName, ignoreCase = true) } ||
+                                    d.povCharacter.equals(chEnt.canonicalName, ignoreCase = true) ||
+                                    d.chapterIndex == chEnt.firstChapter
+                                Box(
+                                    modifier = Modifier
+                                        .width(26.dp)
+                                        .height(20.dp)
+                                        .clickable { onJumpToPosition(d.chapterIndex, 0) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (d.povCharacter.equals(chEnt.canonicalName, true)) 11.dp else if (present) 8.dp else 3.dp)
+                                            .clip(CircleShape)
+                                            .background(if (present) cColor else palette.cardBorder.copy(alpha = 0.55f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Deterministic spring-force constellation layout using strictly spoiler-gated edges at scrubbedChapter
+    val nodePositions = remember(visibleEntities, resolvedSnapshots) {
+        computeForceDirectedLayout(visibleEntities, resolvedSnapshots)
+    }
     val posByName = remember(nodePositions) {
         nodePositions.associateBy { it.entity.canonicalName.lowercase() }
     }
@@ -860,131 +1114,203 @@ private fun CharacterConstellationTab(
         pan = Offset.Zero
     }
 
-    // Interactive pannable / zoomable Constellation Canvas
+    // Interactive pannable / zoomable Relationship Graph Canvas
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(250.dp)
+            .height(260.dp)
             .clip(RoundedCornerShape(16.dp)),
         shape = RoundedCornerShape(16.dp),
         color = palette.background.copy(alpha = 0.92f),
         border = BorderStroke(1.dp, palette.cardBorder)
     ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(nodePositions) {
-                    detectTransformGestures { _, panChange, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(0.75f, 2.6f)
-                        pan = Offset(
-                            x = (pan.x + panChange.x).coerceIn(-size.width * 0.6f, size.width * 0.6f),
-                            y = (pan.y + panChange.y).coerceIn(-size.height * 0.6f, size.height * 0.6f)
-                        )
-                    }
-                }
-                .pointerInput(nodePositions, scale, pan) {
-                    detectTapGestures { tap ->
-                        val cx = size.width / 2f + pan.x
-                        val cy = size.height / 2f + pan.y
-                        val rx = size.width * 0.37f * scale
-                        val ry = size.height * 0.36f * scale
-                        val hit = nodePositions.minByOrNull { node ->
-                            val nx = cx + node.x * rx
-                            val ny = cy + node.y * ry
-                            hypot(tap.x - nx, tap.y - ny)
-                        }
-                        if (hit != null) {
-                            val nx = cx + hit.x * rx
-                            val ny = cy + hit.y * ry
-                            if (hypot(tap.x - nx, tap.y - ny) <= 44.dp.toPx()) {
-                                selectedEntityId = hit.entity.id
+        Box(modifier = Modifier.fillMaxSize()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(nodePositions) {
+                        detectTransformGestures { _, panChange, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(0.85f, 2.4f)
+                            val zoomChanged = kotlin.math.abs(zoom - 1f) > 0.01f
+                            scale = nextScale
+                            if (zoomChanged || nextScale > 1.04f) {
+                                pan = Offset(
+                                    x = (pan.x + panChange.x).coerceIn(-size.width * 0.32f, size.width * 0.32f),
+                                    y = (pan.y + panChange.y).coerceIn(-size.height * 0.28f, size.height * 0.28f)
+                                )
                             }
                         }
                     }
+                    .pointerInput(nodePositions, scale, pan) {
+                        detectTapGestures { tap ->
+                            val cx = size.width / 2f + pan.x
+                            val cy = size.height / 2f + pan.y
+                            val rx = size.width * 0.35f * scale
+                            val ry = size.height * 0.34f * scale
+                            val hit = nodePositions.minByOrNull { node ->
+                                val nx = cx + node.x * rx
+                                val ny = cy + node.y * ry
+                                hypot(tap.x - nx, tap.y - ny)
+                            }
+                            if (hit != null) {
+                                val nx = cx + hit.x * rx
+                                val ny = cy + hit.y * ry
+                                if (hypot(tap.x - nx, tap.y - ny) <= 44.dp.toPx()) {
+                                    selectedEntityId = hit.entity.id
+                                }
+                            }
+                        }
+                    }
+            ) {
+                val cx = size.width / 2f + pan.x
+                val cy = size.height / 2f + pan.y
+                val rx = size.width * 0.35f * scale
+                val ry = size.height * 0.34f * scale
+
+                val ringColor = palette.secondaryText.copy(alpha = 0.12f)
+                drawCircle(color = ringColor, radius = minOf(rx, ry) * 0.55f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
+                drawCircle(color = ringColor, radius = minOf(rx, ry) * 1.05f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
+
+                val edgeLabelStyle = TextStyle(
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accent
+                )
+
+                // Draw spoiler-gated relationship edges first (deduplicate bidirectional edge labels per pair!)
+                val drawnLabelPairs = HashSet<String>()
+                // Process selected entity first so its outgoing relationship label always wins over the reverse edge
+                val orderedNodes = if (selectedEntity != null) {
+                    nodePositions.sortedByDescending { it.entity.id == selectedEntity.id }
+                } else {
+                    nodePositions
                 }
-        ) {
-            val cx = size.width / 2f + pan.x
-            val cy = size.height / 2f + pan.y
-            val rx = size.width * 0.37f * scale
-            val ry = size.height * 0.36f * scale
+                for (node in orderedNodes) {
+                    val edges = resolvedSnapshots[node.entity.id]?.edges.orEmpty()
+                    val p1 = Offset(cx + node.x * rx, cy + node.y * ry)
+                    for (edge in edges) {
+                        val target = posByName[edge.target.lowercase()] ?: continue
+                        val p2 = Offset(cx + target.x * rx, cy + target.y * ry)
+                        val isSelectedEdge = selectedEntity?.id == node.entity.id || selectedEntity?.id == target.entity.id
+                        val edgeColor = if (isSelectedEdge) {
+                            CharacterSemanticPalette.colorForEntity(node.entity, palette.isDark).copy(alpha = 0.72f)
+                        } else {
+                            palette.secondaryText.copy(alpha = 0.24f)
+                        }
+                        drawLine(
+                            color = edgeColor,
+                            start = p1,
+                            end = p2,
+                            strokeWidth = if (isSelectedEdge) 2.2.dp.toPx() else 1.1.dp.toPx()
+                        )
+                        val pairKey = if (node.entity.id < target.entity.id) {
+                            "${node.entity.id}:${target.entity.id}"
+                        } else {
+                            "${target.entity.id}:${node.entity.id}"
+                        }
+                        if (isSelectedEdge && edge.relation.isNotBlank() && drawnLabelPairs.add(pairKey)) {
+                            val mid = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f)
+                            val mEdge = textMeasurer.measure(AnnotatedString(edge.relation.take(14)), style = edgeLabelStyle)
+                            val padH = 4.dp.toPx()
+                            val padV = 1.5.dp.toPx()
+                            val ex = (mid.x - mEdge.size.width / 2f).coerceIn(padH + 4f, size.width - mEdge.size.width - padH - 4f)
+                            val ey = (mid.y - mEdge.size.height / 2f).coerceIn(padV + 4f, size.height - mEdge.size.height - padV - 4f)
+                            drawRoundRect(
+                                color = palette.background.copy(alpha = 0.92f),
+                                topLeft = Offset(ex - padH, ey - padV),
+                                size = Size(mEdge.size.width + padH * 2, mEdge.size.height + padV * 2),
+                                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                            )
+                            drawText(mEdge, topLeft = Offset(ex, ey))
+                        }
+                    }
+                }
 
-            // Subtle celestial constellation rings
-            val ringColor = palette.secondaryText.copy(alpha = 0.12f)
-            drawCircle(color = ringColor, radius = minOf(rx, ry) * 0.55f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
-            drawCircle(color = ringColor, radius = minOf(rx, ry) * 1.05f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
+                // Draw semantic-colored nodes + labels
+                val labelStyle = TextStyle(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.text
+                )
+                for (node in nodePositions) {
+                    val center = Offset(cx + node.x * rx, cy + node.y * ry)
+                    val isSelected = selectedEntity?.id == node.entity.id
+                    val baseColor = when (node.entity.category) {
+                        "PLACE" -> Color(0xFF4A8B71)
+                        "FACTION" -> Color(0xFFC58B3B)
+                        else -> CharacterSemanticPalette.colorForEntity(node.entity, palette.isDark)
+                    }
+                    val radius = if (isSelected) 11.dp.toPx() else 7.5.dp.toPx()
+                    if (isSelected) {
+                        drawCircle(
+                            color = baseColor.copy(alpha = 0.24f),
+                            radius = 18.dp.toPx(),
+                            center = center
+                        )
+                    }
+                    drawCircle(color = baseColor, radius = radius, center = center)
+                    drawCircle(color = palette.background, radius = radius * 0.35f, center = center)
 
-            // Draw relationship edges first
-            for (node in nodePositions) {
-                val edges = SpoilerFreeCompanion.parseEdges(node.entity.edgesJson)
-                val p1 = Offset(cx + node.x * rx, cy + node.y * ry)
-                for (edge in edges) {
-                    val target = posByName[edge.target.lowercase()] ?: continue
-                    val p2 = Offset(cx + target.x * rx, cy + target.y * ry)
-                    val isSelectedEdge = selectedEntity?.id == node.entity.id || selectedEntity?.id == target.entity.id
-                    drawLine(
-                        color = if (isSelectedEdge) palette.accent.copy(alpha = 0.65f) else palette.secondaryText.copy(alpha = 0.25f),
-                        start = p1,
-                        end = p2,
-                        strokeWidth = if (isSelectedEdge) 2.2.dp.toPx() else 1.2.dp.toPx()
-                    )
+                    val shortLabel = node.entity.canonicalName.take(16)
+                    val measured = textMeasurer.measure(AnnotatedString(shortLabel), style = labelStyle)
+                    val tx = (center.x - measured.size.width / 2f).coerceIn(6f, size.width - measured.size.width - 6f)
+                    val ty = (center.y + radius + 3.dp.toPx()).coerceIn(6f, size.height - measured.size.height - 6f)
+                    drawText(measured, topLeft = Offset(tx, ty))
                 }
             }
 
-            // Draw nodes + labels
-            val labelStyle = TextStyle(
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.text
-            )
-            for (node in nodePositions) {
-                val center = Offset(cx + node.x * rx, cy + node.y * ry)
-                val isSelected = selectedEntity?.id == node.entity.id
-                val baseColor = when (node.entity.category) {
-                    "PLACE" -> Color(0xFF4A8B71)
-                    "FACTION" -> Color(0xFFC58B3B)
-                    else -> palette.accent
-                }
-                val radius = if (isSelected) 11.dp.toPx() else 7.5.dp.toPx()
-                if (isSelected) {
-                    drawCircle(
-                        color = baseColor.copy(alpha = 0.24f),
-                        radius = 18.dp.toPx(),
-                        center = center
+            if (scale > 1.04f || scale < 0.96f || pan != Offset.Zero) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.cardBg.copy(alpha = 0.92f),
+                    border = BorderStroke(0.5.dp, palette.cardBorder),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            scale = 1f
+                            pan = Offset.Zero
+                        }
+                ) {
+                    Text(
+                        text = "Reset",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-                drawCircle(color = baseColor, radius = radius, center = center)
-                drawCircle(color = palette.background, radius = radius * 0.35f, center = center)
-
-                val shortLabel = node.entity.canonicalName.take(15)
-                val measured = textMeasurer.measure(AnnotatedString(shortLabel), style = labelStyle)
-                val tx = (center.x - measured.size.width / 2f).coerceIn(4f, size.width - measured.size.width - 4f)
-                val ty = (center.y + radius + 3.dp.toPx()).coerceIn(4f, size.height - measured.size.height - 4f)
-                drawText(measured, topLeft = Offset(tx, ty))
             }
         }
     }
 
-    // Quick entity selector chips
+    // Quick entity selector chips with semantic color dots
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         items(visibleEntities, key = { it.id }) { ent ->
+            val dotColor = CharacterSemanticPalette.colorForEntity(ent, palette.isDark)
             FilterChip(
                 selected = selectedEntity?.id == ent.id,
                 onClick = { selectedEntityId = ent.id },
+                leadingIcon = {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                },
                 label = { Text(ent.canonicalName, fontSize = 12.sp) },
                 shape = RoundedCornerShape(10.dp)
             )
         }
     }
 
-    // Selected Entity Dossier Card
-    if (selectedEntity != null) {
-        val edges = remember(selectedEntity.edgesJson) { SpoilerFreeCompanion.parseEdges(selectedEntity.edgesJson) }
+    // Selected Entity Dossier Card (strictly resolved at scrubbedChapter -> 0 spoilers!)
+    if (selectedEntity != null && selectedSnap != null) {
+        val edges = selectedSnap.edges
         val aliases = remember(selectedEntity.aliasesJson) { SpoilerFreeCompanion.parseStringArray(selectedEntity.aliasesJson) }
+        val entColor = CharacterSemanticPalette.colorForSlot(selectedSnap.colorSlot, palette.isDark)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             color = palette.background.copy(alpha = 0.72f),
-            border = BorderStroke(0.75.dp, palette.cardBorder)
+            border = BorderStroke(0.75.dp, entColor.copy(alpha = 0.4f))
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -995,50 +1321,62 @@ private fun CharacterConstellationTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedEntity.canonicalName,
-                            fontFamily = LiterataFontFamily,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.text
-                        )
-                        if (aliases.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.size(11.dp).clip(CircleShape).background(entColor))
+                        Column {
                             Text(
-                                text = "Also: ${aliases.joinToString(", ")}",
-                                fontSize = 11.5.sp,
-                                color = palette.secondaryText
+                                text = selectedEntity.canonicalName,
+                                fontFamily = LiterataFontFamily,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text
                             )
+                            val subMeta = buildList {
+                                if (selectedEntity.roleTag.isNotBlank()) add(selectedEntity.roleTag)
+                                if (selectedEntity.faction.isNotBlank()) add(selectedEntity.faction)
+                                if (aliases.isNotEmpty()) add("Also: ${aliases.take(3).joinToString(", ")}")
+                            }.joinToString(" · ")
+                            if (subMeta.isNotBlank()) {
+                                Text(
+                                    text = subMeta,
+                                    fontSize = 11.5.sp,
+                                    color = palette.secondaryText
+                                )
+                            }
                         }
                     }
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = palette.accent.copy(alpha = 0.14f)
+                        color = entColor.copy(alpha = 0.16f)
                     ) {
                         Text(
                             text = selectedEntity.category,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
+                            color = entColor,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
 
-                if (selectedEntity.blurbEn.isNotBlank()) {
+                if (selectedSnap.blurbRu.isNotBlank()) {
                     Text(
-                        text = selectedEntity.blurbEn,
+                        text = selectedSnap.blurbRu,
                         fontSize = 13.sp,
                         color = palette.text,
                         lineHeight = 19.sp
                     )
                 }
-                if (selectedEntity.blurbRu.isNotBlank() && selectedEntity.blurbRu != selectedEntity.blurbEn) {
+                if (selectedSnap.blurbEn.isNotBlank() && selectedSnap.blurbEn != selectedSnap.blurbRu) {
                     Text(
-                        text = selectedEntity.blurbRu,
-                        fontSize = 12.5.sp,
+                        text = selectedSnap.blurbEn,
+                        fontSize = 12.sp,
                         color = palette.secondaryText,
-                        lineHeight = 18.sp
+                        lineHeight = 17.5.sp
                     )
                 }
 
@@ -1047,7 +1385,7 @@ private fun CharacterConstellationTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        edges.take(5).forEach { edge ->
+                        edges.take(6).forEach { edge ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = palette.cardBg,
@@ -1070,7 +1408,7 @@ private fun CharacterConstellationTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = selectedEntity.statusTag.ifBlank { "First seen Ch. ${selectedEntity.firstChapter + 1}" },
+                        text = selectedSnap.statusTag.ifBlank { "First seen Ch. ${selectedEntity.firstChapter + 1}" },
                         fontSize = 11.5.sp,
                         color = palette.secondaryText
                     )
@@ -1080,7 +1418,7 @@ private fun CharacterConstellationTab(
                     ) {
                         Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Jump to 1st mention (Ch. ${selectedEntity.firstChapter + 1})", fontSize = 12.sp)
+                        Text("1st mention (Ch. ${selectedEntity.firstChapter + 1})", fontSize = 12.sp)
                     }
                 }
             }
@@ -1088,7 +1426,173 @@ private fun CharacterConstellationTab(
     }
 }
 
-private fun computeForceDirectedLayout(entities: List<LoreEntity>): List<GraphNodePos> {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SceneTimelineTab(
+    chapterDigests: List<ChapterDigestEntity>,
+    loreEntities: List<LoreEntity>,
+    currentChapterIndex: Int,
+    palette: ReaderPalette,
+    isAnalyzing: Boolean,
+    onStartAnalysis: () -> Unit,
+    onJumpToChapter: (Int) -> Unit
+) {
+    val visibleDigests = remember(chapterDigests, currentChapterIndex) {
+        chapterDigests.filter { it.chapterIndex <= currentChapterIndex }.sortedBy { it.chapterIndex }
+    }
+    val colorByName = remember(loreEntities, palette.isDark) {
+        loreEntities.associate { it.canonicalName.lowercase() to CharacterSemanticPalette.colorForEntity(it, palette.isDark) }
+    }
+
+    if (visibleDigests.isEmpty()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = palette.background.copy(alpha = 0.62f),
+            border = BorderStroke(0.75.dp, palette.cardBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.Timeline, contentDescription = null, tint = palette.accent, modifier = Modifier.size(28.dp))
+                Text(
+                    text = "Scene Timeline (Ch. 1..${currentChapterIndex + 1})",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text
+                )
+                Text(
+                    text = "Run Book Analysis to index chapter locations, POV characters, scene hooks, and key shifts without spoilers.",
+                    fontSize = 12.5.sp,
+                    color = palette.secondaryText
+                )
+                Button(onClick = onStartAnalysis, enabled = !isAnalyzing, shape = RoundedCornerShape(12.dp)) {
+                    Text(if (isAnalyzing) "Analyzing..." else "Analyze Book")
+                }
+            }
+        }
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        visibleDigests.forEach { d ->
+            val bullets = remember(d.debriefBulletsJson) { CharacterSemanticPalette.parseStringListJson(d.debriefBulletsJson) }
+            val present = remember(d.presentCharactersJson) { CharacterSemanticPalette.parseStringListJson(d.presentCharactersJson) }
+            val isCurrent = d.chapterIndex == currentChapterIndex
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onJumpToChapter(d.chapterIndex) },
+                shape = RoundedCornerShape(14.dp),
+                color = if (isCurrent) palette.accent.copy(alpha = 0.11f) else palette.background.copy(alpha = 0.7f),
+                border = BorderStroke(
+                    width = if (isCurrent) 1.dp else 0.75.dp,
+                    color = if (isCurrent) palette.accent.copy(alpha = 0.45f) else palette.cardBorder
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = d.chapterTitle.ifBlank { "Chapter ${d.chapterIndex + 1}" },
+                            fontFamily = LiterataFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (d.povCharacter.isNotBlank()) {
+                            val povColor = colorByName[d.povCharacter.lowercase()] ?: palette.accent
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = povColor.copy(alpha = 0.15f)
+                            ) {
+                                Text(
+                                    text = "POV: ${d.povCharacter}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = povColor,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    val settingMeta = listOf(d.settingLocation, d.settingTime)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    if (settingMeta.isNotBlank()) {
+                        Text(
+                            text = settingMeta,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent
+                        )
+                    }
+
+                    val hookText = d.sceneHook.ifBlank { d.summaryRu.ifBlank { d.summaryEn } }
+                    if (hookText.isNotBlank()) {
+                        Text(
+                            text = hookText,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = palette.text
+                        )
+                    }
+
+                    if (bullets.isNotEmpty()) {
+                        bullets.take(3).forEach { b ->
+                            Text(
+                                text = "• $b",
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = palette.secondaryText
+                            )
+                        }
+                    }
+
+                    if (present.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            present.take(6).forEach { name ->
+                                val c = colorByName[name.lowercase()] ?: palette.secondaryText
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(c.copy(alpha = 0.12f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(c))
+                                    Text(text = name, fontSize = 10.5.sp, color = palette.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun computeForceDirectedLayout(
+    entities: List<LoreEntity>,
+    resolvedSnapshots: Map<Long, com.bookphone.app.data.companion.ResolvedLoreSnapshot>
+): List<GraphNodePos> {
     val n = entities.size
     if (n == 0) return emptyList()
     if (n == 1) return listOf(GraphNodePos(entities[0], 0f, 0f))
@@ -1105,7 +1609,8 @@ private fun computeForceDirectedLayout(entities: List<LoreEntity>): List<GraphNo
     val indexByName = entities.mapIndexed { i, e -> e.canonicalName.lowercase() to i }.toMap()
     val edges = mutableListOf<Pair<Int, Int>>()
     entities.forEachIndexed { i, e ->
-        SpoilerFreeCompanion.parseEdges(e.edgesJson).forEach { edge ->
+        val snapEdges = resolvedSnapshots[e.id]?.edges ?: SpoilerFreeCompanion.parseEdges(e.edgesJson)
+        snapEdges.forEach { edge ->
             val j = indexByName[edge.target.lowercase()]
             if (j != null && j != i) edges.add(i to j)
         }
@@ -1146,5 +1651,18 @@ private fun computeForceDirectedLayout(entities: List<LoreEntity>): List<GraphNo
         }
     }
 
-    return entities.mapIndexed { i, ent -> GraphNodePos(ent, x[i], y[i]) }
+    // Re-center centroid strictly at (0, 0) and scale comfortably inside the canvas
+    val avgX = x.average().toFloat()
+    val avgY = y.average().toFloat()
+    var maxAbsX = 0.01f
+    var maxAbsY = 0.01f
+    for (i in 0 until n) {
+        x[i] -= avgX
+        y[i] -= avgY
+        maxAbsX = max(maxAbsX, kotlin.math.abs(x[i]))
+        maxAbsY = max(maxAbsY, kotlin.math.abs(y[i]))
+    }
+    val sx = if (maxAbsX > 0.80f) 0.80f / maxAbsX else 1f
+    val sy = if (maxAbsY > 0.72f) 0.72f / maxAbsY else 1f
+    return entities.mapIndexed { i, ent -> GraphNodePos(ent, x[i] * sx, y[i] * sy) }
 }

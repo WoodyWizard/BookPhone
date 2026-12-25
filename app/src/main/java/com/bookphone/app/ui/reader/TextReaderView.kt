@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -68,7 +71,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,14 +94,20 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bookphone.app.data.companion.CharacterHighlightStyle
+import com.bookphone.app.data.companion.CharacterSemanticPalette
 import com.bookphone.app.data.db.BookEntity
+import com.bookphone.app.data.db.ChapterDigestEntity
 import com.bookphone.app.data.db.QuoteHighlightEntity
 import com.bookphone.app.data.notes.HighlightMarkerColor
 import com.bookphone.app.data.parser.BookDocument
 import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.prefs.ReaderSettings
+import com.bookphone.app.data.prefs.WordTierHighlightMode
 import com.bookphone.app.data.translate.EnglishAiCoach
 import com.bookphone.app.data.translate.EnglishLemmatizer
+import com.bookphone.app.data.translate.WordLookupTier
+import com.bookphone.app.data.translate.WordMemoryEntry
 import com.bookphone.app.data.translate.WordMemoryLevel
 import com.bookphone.app.ui.theme.LiterataFontFamily
 import com.bookphone.app.ui.theme.ReaderPalette
@@ -112,7 +124,9 @@ fun TextReaderView(
     isChromeVisible: Boolean = false,
     oneTapTranslateActive: Boolean,
     activeSelection: TappedWordSelection?,
-    wordMemoryMap: Map<String, WordMemoryLevel>,
+    wordMemoryMap: Map<String, WordMemoryEntry>,
+    characterHighlightMap: Map<String, CharacterHighlightStyle> = emptyMap(),
+    currentChapterDigest: ChapterDigestEntity? = null,
     audioHighlight: Triple<Int, Int, Int>? = null, // (blockIndex, wordStartInBlock, wordEndInBlock)
     bilingualPeekMode: Boolean = false,
     bilingualShowAllSubtitles: Boolean = false,
@@ -138,6 +152,7 @@ fun TextReaderView(
     onToggleChrome: () -> Unit,
     onHideChrome: () -> Unit = onToggleChrome,
     onDismissTranslation: () -> Unit,
+    onOpenCompanion: () -> Unit = {},
     onOpenNextBookInSeries: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -155,6 +170,8 @@ fun TextReaderView(
             oneTapTranslateActive = oneTapTranslateActive,
             activeSelection = activeSelection,
             wordMemoryMap = wordMemoryMap,
+            characterHighlightMap = characterHighlightMap,
+            currentChapterDigest = currentChapterDigest,
             audioHighlight = audioHighlight,
             bilingualPeekMode = bilingualPeekMode,
             bilingualShowAllSubtitles = bilingualShowAllSubtitles,
@@ -179,6 +196,7 @@ fun TextReaderView(
             onToggleChrome = onToggleChrome,
             onHideChrome = onHideChrome,
             onDismissTranslation = onDismissTranslation,
+            onOpenCompanion = onOpenCompanion,
             onOpenNextBookInSeries = onOpenNextBookInSeries,
             modifier = modifier
         )
@@ -424,7 +442,7 @@ fun TextReaderView(
                         },
                         label = "reader_page_turn"
                     ) { (animChIdx, animPageIdx, animPage) ->
-                        val pageScrollModifier = if (bilingualPeekMode) {
+                        val pageScrollModifier = if (bilingualPeekMode || settings.showChapterIntroCard || settings.showChapterDebriefCard) {
                             Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
@@ -432,6 +450,16 @@ fun TextReaderView(
                             Modifier.fillMaxSize()
                         }
                         Column(modifier = pageScrollModifier) {
+                            if (animPageIdx == 0 && settings.showChapterIntroCard && currentChapterDigest != null) {
+                                ChapterIntroPulseCard(
+                                    digest = currentChapterDigest,
+                                    characterHighlightMap = characterHighlightMap,
+                                    palette = palette,
+                                    onOpenCompanion = onOpenCompanion
+                                )
+                                Spacer(Modifier.height(10.dp))
+                            }
+
                             animPage.items.forEach { item ->
                                 RenderPageItem(
                                     item = item,
@@ -440,6 +468,8 @@ fun TextReaderView(
                                     oneTapTranslateActive = oneTapTranslateActive,
                                     activeSelection = activeSelection,
                                     wordMemoryMap = wordMemoryMap,
+                                    wordTierMode = if (settings.highlightLearningWords) settings.wordTierMode else WordTierHighlightMode.OFF,
+                                    characterHighlightMap = if (settings.highlightCharacterNames) characterHighlightMap else emptyMap(),
                                     audioHighlight = audioHighlight,
                                     bilingualPeekMode = bilingualPeekMode,
                                     bilingualShowAllSubtitles = bilingualShowAllSubtitles,
@@ -468,6 +498,15 @@ fun TextReaderView(
                                         else if (activeSelection != null) onDismissTranslation()
                                         else onToggleChrome()
                                     }
+                                )
+                            }
+
+                            if (animPageIdx == pages.lastIndex && settings.showChapterDebriefCard && currentChapterDigest != null) {
+                                Spacer(Modifier.height(14.dp))
+                                ChapterDebriefEndCard(
+                                    digest = currentChapterDigest,
+                                    palette = palette,
+                                    onOpenCompanion = onOpenCompanion
                                 )
                             }
 
@@ -552,7 +591,9 @@ private fun ScrollChapterReaderView(
     isChromeVisible: Boolean,
     oneTapTranslateActive: Boolean,
     activeSelection: TappedWordSelection?,
-    wordMemoryMap: Map<String, WordMemoryLevel>,
+    wordMemoryMap: Map<String, WordMemoryEntry>,
+    characterHighlightMap: Map<String, CharacterHighlightStyle> = emptyMap(),
+    currentChapterDigest: ChapterDigestEntity? = null,
     audioHighlight: Triple<Int, Int, Int>? = null,
     bilingualPeekMode: Boolean = false,
     bilingualShowAllSubtitles: Boolean = false,
@@ -577,6 +618,7 @@ private fun ScrollChapterReaderView(
     onToggleChrome: () -> Unit,
     onHideChrome: () -> Unit,
     onDismissTranslation: () -> Unit,
+    onOpenCompanion: () -> Unit = {},
     onOpenNextBookInSeries: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -816,6 +858,18 @@ private fun ScrollChapterReaderView(
                 bottom = 84.dp
             )
         ) {
+            if (settings.showChapterIntroCard && currentChapterDigest != null) {
+                item(key = "chapter_intro_pulse_${chapterIndex}") {
+                    ChapterIntroPulseCard(
+                        digest = currentChapterDigest,
+                        characterHighlightMap = characterHighlightMap,
+                        palette = palette,
+                        onOpenCompanion = onOpenCompanion
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
             items(scrollItems, key = {
                 when (it) {
                     is PageItem.TextBlock -> it.id
@@ -830,6 +884,8 @@ private fun ScrollChapterReaderView(
                     oneTapTranslateActive = oneTapTranslateActive,
                     activeSelection = activeSelection,
                     wordMemoryMap = wordMemoryMap,
+                    wordTierMode = if (settings.highlightLearningWords) settings.wordTierMode else WordTierHighlightMode.OFF,
+                    characterHighlightMap = if (settings.highlightCharacterNames) characterHighlightMap else emptyMap(),
                     audioHighlight = audioHighlight,
                     bilingualPeekMode = bilingualPeekMode,
                     bilingualShowAllSubtitles = bilingualShowAllSubtitles,
@@ -859,6 +915,17 @@ private fun ScrollChapterReaderView(
                         else onToggleChrome()
                     }
                 )
+            }
+
+            if (settings.showChapterDebriefCard && currentChapterDigest != null) {
+                item(key = "chapter_debrief_${chapterIndex}") {
+                    Spacer(Modifier.height(16.dp))
+                    ChapterDebriefEndCard(
+                        digest = currentChapterDigest,
+                        palette = palette,
+                        onOpenCompanion = onOpenCompanion
+                    )
+                }
             }
 
             item {
@@ -923,6 +990,13 @@ private fun ScrollChapterReaderView(
     }
 }
 
+private data class TierUnderlineSpan(
+    val start: Int,
+    val end: Int,
+    val tier: WordLookupTier,
+    val isSavedLearning: Boolean
+)
+
 @Composable
 private fun RenderPageItem(
     item: PageItem,
@@ -930,7 +1004,9 @@ private fun RenderPageItem(
     isChromeVisible: Boolean = false,
     oneTapTranslateActive: Boolean,
     activeSelection: TappedWordSelection?,
-    wordMemoryMap: Map<String, WordMemoryLevel>,
+    wordMemoryMap: Map<String, WordMemoryEntry>,
+    wordTierMode: WordTierHighlightMode = WordTierHighlightMode.UNDERLINE,
+    characterHighlightMap: Map<String, CharacterHighlightStyle> = emptyMap(),
     audioHighlight: Triple<Int, Int, Int>? = null,
     bilingualPeekMode: Boolean = false,
     bilingualShowAllSubtitles: Boolean = false,
@@ -962,59 +1038,79 @@ private fun RenderPageItem(
             val topDp = with(density) { item.topPaddingPx.toDp() }
             val bottomDp = with(density) { item.bottomPaddingPx.toDp() }
 
-            val displayAnnotated = remember(
+            val styledAndSpans = remember(
                 item.annotated,
                 item.blockIndex,
                 item.blockCharOffset,
                 activeSelection,
                 audioHighlight,
                 wordMemoryMap,
+                wordTierMode,
+                characterHighlightMap,
                 highlightLearningWords,
                 palette.highlightWord,
-                palette.accent
+                palette.accent,
+                palette.isDark
             ) {
-                val needWordMem = highlightLearningWords && !item.isHeading && wordMemoryMap.isNotEmpty()
+                val needWordMem = highlightLearningWords &&
+                    wordTierMode != WordTierHighlightMode.OFF &&
+                    !item.isHeading &&
+                    wordMemoryMap.isNotEmpty()
+                val needCharColors = !item.isHeading && characterHighlightMap.isNotEmpty()
                 val hasActive = activeSelection != null && activeSelection.blockId == item.id
                 val hasAudio = audioHighlight != null && item.blockIndex >= 0 && audioHighlight.first == item.blockIndex
-                if (!needWordMem && !hasActive && !hasAudio) {
-                    item.annotated
+                if (!needWordMem && !needCharColors && !hasActive && !hasAudio) {
+                    item.annotated to emptyList<TierUnderlineSpan>()
                 } else {
-                    buildAnnotatedString {
+                    val underlines = mutableListOf<TierUnderlineSpan>()
+                    val styled = buildAnnotatedString {
                         append(item.annotated)
-                        if (needWordMem) {
+                        if (needWordMem || needCharColors) {
                             val tokens = TextSelectionHelper.tokenize(item.rawText)
                             for (tok in tokens) {
                                 if (tok.text.length < 3) continue
-                                var bestLevel: WordMemoryLevel? = null
-                                for (cand in EnglishLemmatizer.candidates(tok.text)) {
-                                    val lvl = wordMemoryMap[cand]
-                                    if (lvl != null) {
-                                        bestLevel = lvl
-                                        break
+                                val s = tok.start.coerceIn(0, item.annotated.length)
+                                val e = tok.end.coerceIn(s, item.annotated.length)
+                                if (e <= s) continue
+
+                                // IDE-style semantic character name coloring (text ink color only, never clashes with underlines!)
+                                if (needCharColors && tok.text.firstOrNull()?.isUpperCase() == true) {
+                                    val charStyle = characterHighlightMap[tok.text.lowercase()]
+                                    if (charStyle != null) {
+                                        addStyle(
+                                            SpanStyle(
+                                                color = charStyle.color,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            s,
+                                            e
+                                        )
                                     }
                                 }
-                                when (bestLevel) {
-                                    WordMemoryLevel.LEARNING -> addStyle(
-                                        SpanStyle(
-                                            background = palette.accent.copy(alpha = 0.14f),
-                                            textDecoration = TextDecoration.Underline
-                                        ),
-                                        tok.start.coerceIn(0, item.annotated.length),
-                                        tok.end.coerceIn(0, item.annotated.length)
-                                    )
-                                    WordMemoryLevel.LOOKED_UP -> {
-                                        if (tok.text.lowercase() !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS) {
-                                            addStyle(
-                                                SpanStyle(
-                                                    background = palette.accent.copy(alpha = 0.06f),
-                                                    textDecoration = TextDecoration.Underline
-                                                ),
-                                                tok.start.coerceIn(0, item.annotated.length),
-                                                tok.end.coerceIn(0, item.annotated.length)
-                                            )
+
+                                // RPG-tiered word lookup underlines (colored underline via drawBehind + optional soft tint)
+                                if (needWordMem) {
+                                    var bestEntry: WordMemoryEntry? = null
+                                    for (cand in EnglishLemmatizer.candidates(tok.text)) {
+                                        val entry = wordMemoryMap[cand]
+                                        if (entry != null) {
+                                            bestEntry = entry
+                                            break
                                         }
                                     }
-                                    else -> Unit
+                                    if (bestEntry != null && bestEntry.level != WordMemoryLevel.MASTERED) {
+                                        val isLearning = bestEntry.level == WordMemoryLevel.LEARNING
+                                        if (isLearning || tok.text.lowercase() !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS) {
+                                            underlines.add(TierUnderlineSpan(s, e, bestEntry.tier, isLearning))
+                                            if (wordTierMode == WordTierHighlightMode.UNDERLINE_TINT || isLearning) {
+                                                addStyle(
+                                                    SpanStyle(background = bestEntry.tier.softTintColor(palette.isDark)),
+                                                    s,
+                                                    e
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1040,8 +1136,11 @@ private fun RenderPageItem(
                             }
                         }
                     }
+                    styled to underlines
                 }
             }
+            val displayAnnotated = styledAndSpans.first
+            val tierSpans = styledAndSpans.second
 
             var layoutResult by remember(item.id) { mutableStateOf<TextLayoutResult?>(null) }
             var blockTopY by remember(item.id) { mutableFloatStateOf(0f) }
@@ -1131,6 +1230,47 @@ private fun RenderPageItem(
                         onTextLayout = { layoutResult = it },
                         modifier = Modifier
                             .weight(1f)
+                            .drawBehind {
+                                val lr = layoutResult ?: return@drawBehind
+                                val textLen = lr.layoutInput.text.length
+                                if (textLen <= 0 || tierSpans.isEmpty()) return@drawBehind
+                                for (span in tierSpans) {
+                                    val s = span.start.coerceIn(0, textLen - 1)
+                                    val e = (span.end - 1).coerceIn(s, textLen - 1)
+                                    val lineStart = lr.getLineForOffset(s)
+                                    val lineEnd = lr.getLineForOffset(e)
+                                    if (lineStart != lineEnd) continue
+                                    val boxS = lr.getBoundingBox(s)
+                                    val boxE = lr.getBoundingBox(e)
+                                    val color = span.tier.accentColor(palette.isDark)
+                                    val strokePx = when (span.tier) {
+                                        WordLookupTier.COMMON -> 1.15.dp.toPx()
+                                        WordLookupTier.UNCOMMON -> 1.45.dp.toPx()
+                                        WordLookupTier.RARE -> 1.65.dp.toPx()
+                                        WordLookupTier.EPIC -> 1.85.dp.toPx()
+                                        WordLookupTier.LEGENDARY -> 2.1.dp.toPx()
+                                        WordLookupTier.MYTHIC -> 2.25.dp.toPx()
+                                    }
+                                    val alpha = if (span.tier == WordLookupTier.COMMON && !span.isSavedLearning) 0.52f else 0.90f
+                                    val y = (boxS.bottom - 1.5.dp.toPx()).coerceAtLeast(boxS.top)
+                                    drawLine(
+                                        color = color.copy(alpha = alpha),
+                                        start = Offset(boxS.left, y),
+                                        end = Offset(boxE.right, y),
+                                        strokeWidth = strokePx,
+                                        cap = StrokeCap.Round
+                                    )
+                                    if (span.tier == WordLookupTier.MYTHIC) {
+                                        drawLine(
+                                            color = color.copy(alpha = 0.55f),
+                                            start = Offset(boxS.left, y + 2.6.dp.toPx()),
+                                            end = Offset(boxE.right, y + 2.6.dp.toPx()),
+                                            strokeWidth = 1.dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+                            }
                             .onGloballyPositioned { coords ->
                                 blockTopY = coords.positionInRoot().y
                             }
@@ -1640,6 +1780,165 @@ private fun NextInSeriesBanner(
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text("Open Next Book")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChapterIntroPulseCard(
+    digest: ChapterDigestEntity,
+    characterHighlightMap: Map<String, CharacterHighlightStyle>,
+    palette: ReaderPalette,
+    onOpenCompanion: () -> Unit
+) {
+    val present = remember(digest.presentCharactersJson) {
+        CharacterSemanticPalette.parseStringListJson(digest.presentCharactersJson)
+    }
+    val setting = listOf(digest.settingLocation, digest.settingTime)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
+    if (digest.povCharacter.isBlank() && setting.isBlank() && digest.sceneHook.isBlank() && present.isEmpty()) {
+        return
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpenCompanion),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.cardBg.copy(alpha = 0.85f),
+        border = BorderStroke(0.75.dp, palette.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "CHAPTER PULSE",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accent
+                )
+                if (digest.povCharacter.isNotBlank()) {
+                    val povColor = characterHighlightMap[digest.povCharacter.lowercase()]?.color ?: palette.accent
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = povColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "POV: ${digest.povCharacter}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = povColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        )
+                    }
+                }
+            }
+            if (setting.isNotBlank()) {
+                Text(
+                    text = setting,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.secondaryText
+                )
+            }
+            if (digest.sceneHook.isNotBlank()) {
+                Text(
+                    text = digest.sceneHook,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = palette.text
+                )
+            }
+            if (present.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    present.take(6).forEach { name ->
+                        val c = characterHighlightMap[name.lowercase()]?.color ?: palette.secondaryText
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(c))
+                            Text(text = name, fontSize = 10.5.sp, color = palette.text)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterDebriefEndCard(
+    digest: ChapterDigestEntity,
+    palette: ReaderPalette,
+    onOpenCompanion: () -> Unit
+) {
+    val bullets = remember(digest.debriefBulletsJson) {
+        CharacterSemanticPalette.parseStringListJson(digest.debriefBulletsJson)
+    }
+    val summary = digest.summaryRu.ifBlank { digest.summaryEn }
+    if (bullets.isEmpty() && summary.isBlank()) return
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.cardBg.copy(alpha = 0.88f),
+        border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.32f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "CHAPTER DEBRIEF",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accent
+                )
+                Text(
+                    text = "Open Companion ->",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accent,
+                    modifier = Modifier.clickable(onClick = onOpenCompanion)
+                )
+            }
+            if (bullets.isNotEmpty()) {
+                bullets.take(3).forEach { b ->
+                    Text(
+                        text = "• $b",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = palette.text
+                    )
+                }
+            } else if (summary.isNotBlank()) {
+                Text(
+                    text = summary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = palette.text
+                )
             }
         }
     }

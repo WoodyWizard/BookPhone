@@ -320,13 +320,27 @@ class SpoilerFreeCompanion(
         if (cleaned.length < 2) return@withContext null
 
         val entities = companionDao.getLoreUpToSync(bookId, maxChapter)
-        entities.firstOrNull { ent ->
+        val matched = entities.firstOrNull { ent ->
             if (ent.canonicalName.equals(cleaned, ignoreCase = true)) return@firstOrNull true
             val nameParts = ent.canonicalName.split(' ').filter { it.length >= 3 }
             if (nameParts.any { it.equals(cleaned, ignoreCase = true) }) return@firstOrNull true
             val aliases = parseStringArray(ent.aliasesJson)
             aliases.any { it.equals(cleaned, ignoreCase = true) }
-        }
+        } ?: return@withContext null
+
+        val snap = CharacterSemanticPalette.resolveAtChapter(matched, maxChapter)
+        val edgeJson = JSONArray().apply {
+            snap.edges.forEach { e ->
+                put(JSONObject().put("target", e.target).put("relation", e.relation))
+            }
+        }.toString()
+        matched.copy(
+            blurbRu = snap.blurbRu,
+            blurbEn = snap.blurbEn,
+            statusTag = snap.statusTag,
+            edgesJson = edgeJson,
+            colorSlot = snap.colorSlot
+        )
     }
 
     suspend fun submitReaderTheory(

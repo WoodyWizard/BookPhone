@@ -3,6 +3,8 @@ package com.bookphone.app.data.sync
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.bookphone.app.data.db.BookCollectionEntity
+import com.bookphone.app.data.db.BookCollectionItemEntity
 import com.bookphone.app.data.db.BookEntity
 import com.bookphone.app.data.db.BookPhoneDatabase
 import com.bookphone.app.data.db.BookmarkEntity
@@ -10,6 +12,7 @@ import com.bookphone.app.data.db.CharacterVoiceCastEntity
 import com.bookphone.app.data.db.CompanionChatMessageEntity
 import com.bookphone.app.data.db.ContextMeaningEntity
 import com.bookphone.app.data.db.GrammarAnalysisEntity
+import com.bookphone.app.data.db.LibraryTasteProfileEntity
 import com.bookphone.app.data.db.ParagraphEditEntity
 import com.bookphone.app.data.db.QuoteHighlightEntity
 import com.bookphone.app.data.db.ReaderTheoryEntity
@@ -162,6 +165,9 @@ class BackupSyncManager(
         val chats = database.companionDao().getAllChatMessagesSync()
         val voiceCasts = database.companionDao().getAllVoiceCastSync()
         val highlights = database.quoteHighlightDao().getAllHighlightsSync()
+        val collections = database.collectionDao().getAllCollectionsSync()
+        val collectionItems = database.collectionDao().getAllItemsSync().groupBy { it.collectionId }
+        val tasteProfile = database.collectionDao().getTasteProfileSync()
         val prefs = preferences.settings.value
 
         val root = JSONObject().apply {
@@ -363,6 +369,46 @@ class BackupSyncManager(
                     })
                 }
             })
+            put("collections", JSONArray().apply {
+                for (col in collections) {
+                    val colItems = collectionItems[col.id].orEmpty()
+                    put(JSONObject().apply {
+                        put("title", col.title)
+                        put("description", col.description)
+                        put("accentColorKey", col.accentColorKey)
+                        put("isOrderedRoadmap", col.isOrderedRoadmap)
+                        put("isAiGenerated", col.isAiGenerated)
+                        put("sourcePrompt", col.sourcePrompt)
+                        put("createdAt", col.createdAt)
+                        put("updatedAt", col.updatedAt)
+                        put("items", JSONArray().apply {
+                            for (it in colItems) {
+                                put(JSONObject().apply {
+                                    put("bookKey", it.bookId?.let { bid -> bookKeyById[bid] } ?: "")
+                                    put("orderIndex", it.orderIndex)
+                                    put("stepTag", it.stepTag)
+                                    put("rationale", it.rationale)
+                                    put("missingTitle", it.missingTitle)
+                                    put("missingAuthor", it.missingAuthor)
+                                    put("addedAt", it.addedAt)
+                                })
+                            }
+                        })
+                    })
+                }
+            })
+            if (tasteProfile != null && tasteProfile.archetype.isNotBlank()) {
+                put("tasteProfile", JSONObject().apply {
+                    put("archetype", tasteProfile.archetype)
+                    put("summaryRu", tasteProfile.summaryRu)
+                    put("summaryEn", tasteProfile.summaryEn)
+                    put("favoriteThemesJson", tasteProfile.favoriteThemesJson)
+                    put("blindSpotsJson", tasteProfile.blindSpotsJson)
+                    put("bookCountSnapshot", tasteProfile.bookCountSnapshot)
+                    put("modelId", tasteProfile.modelId)
+                    put("updatedAt", tasteProfile.updatedAt)
+                })
+            }
         }
         root.toString(2)
     }
@@ -725,6 +771,77 @@ class BackupSyncManager(
                         trickyPartsJson = obj.optString("trickyPartsJson", "[]"),
                         modelId = obj.optString("modelId"),
                         createdAt = ts
+                    )
+                )
+            }
+        }
+
+        // 11. Merge Book Collections & Reading Roadmaps + Taste Profile
+        val existingCols = database.collectionDao().getAllCollectionsSync()
+            .associateBy { it.title.trim().lowercase(Locale.ROOT) }
+        val colArr = root.optJSONArray("collections") ?: JSONArray()
+        for (i in 0 until colArr.length()) {
+            val obj = colArr.optJSONObject(i) ?: continue
+            val title = obj.optString("title").trim()
+            if (title.isBlank()) continue
+            val prev = existingCols[title.lowercase(Locale.ROOT)]
+            val inUpd = obj.optLong("updatedAt", System.currentTimeMillis())
+            if (prev == null) {
+                val newColId = database.collectionDao().upsertCollection(
+                    BookCollectionEntity(
+                        title = title,
+                        description = obj.optString("description"),
+                        accentColorKey = obj.optString("accentColorKey", "terracotta"),
+                        isOrderedRoadmap = obj.optBoolean("isOrderedRoadmap", true),
+                        isAiGenerated = obj.optBoolean("isAiGenerated", false),
+                        sourcePrompt = obj.optString("sourcePrompt"),
+                        createdAt = obj.optLong("createdAt", inUpd),
+                        updatedAt = inUpd
+                    )
+                )
+                val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+                val toInsert = mutableListOf<BookCollectionItemEntity>()
+                for (j in 0 until itemsArr.length()) {
+                    val io = itemsArr.optJSONObject(j) ?: continue
+                    val bk = io.optString("bookKey")
+                    val localBookId = bk.takeIf { it.isNotBlank() }?.let { byKey[it]?.id }
+                    val missTitle = io.optString("missingTitle").trim()
+                    if (localBookId == null && missTitle.isBlank()) continue
+                    toInsert.add(
+                        BookCollectionItemEntity(
+                            collectionId = newColId,
+                            bookId = localBookId,
+                            orderIndex = io.optInt("orderIndex", j),
+                            stepTag = io.optString("stepTag"),
+                            rationale = io.optString("rationale"),
+                            missingTitle = if (localBookId == null) missTitle else "",
+                            missingAuthor = if (localBookId == null) io.optString("missingAuthor").trim() else "",
+                            addedAt = io.optLong("addedAt", inUpd)
+                        )
+                    )
+                }
+                if (toInsert.isNotEmpty()) {
+                    database.collectionDao().upsertItems(toInsert)
+                }
+            }
+        }
+
+        root.optJSONObject("tasteProfile")?.let { tp ->
+            val arch = tp.optString("archetype").trim()
+            val ts = tp.optLong("updatedAt", 0L)
+            val prev = database.collectionDao().getTasteProfileSync()
+            if (arch.isNotBlank() && (prev == null || ts > prev.updatedAt)) {
+                database.collectionDao().upsertTasteProfile(
+                    LibraryTasteProfileEntity(
+                        id = 1,
+                        archetype = arch,
+                        summaryRu = tp.optString("summaryRu"),
+                        summaryEn = tp.optString("summaryEn"),
+                        favoriteThemesJson = tp.optString("favoriteThemesJson", "[]"),
+                        blindSpotsJson = tp.optString("blindSpotsJson", "[]"),
+                        bookCountSnapshot = tp.optInt("bookCountSnapshot", 0),
+                        modelId = tp.optString("modelId"),
+                        updatedAt = ts
                     )
                 )
             }

@@ -150,10 +150,25 @@ fun LibraryScreen(
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
     val compassScores by viewModel.compassScores.collectAsStateWithLifecycle()
     val sweetSpotOnly by viewModel.sweetSpotOnly.collectAsStateWithLifecycle()
+    val collections by viewModel.collections.collectAsStateWithLifecycle()
+    val collectionItemsByCollection by viewModel.collectionItemsByCollection.collectAsStateWithLifecycle()
+    val booksById by viewModel.booksById.collectAsStateWithLifecycle()
+    val allBooksList by viewModel.allBooks.collectAsStateWithLifecycle()
+    val localTasteDna by viewModel.localTasteDna.collectAsStateWithLifecycle()
+    val tasteProfile by viewModel.tasteProfile.collectAsStateWithLifecycle()
+    val curatorDraft by viewModel.curatorDraft.collectAsStateWithLifecycle()
+    val isCuratingRoadmap by viewModel.isCuratingRoadmap.collectAsStateWithLifecycle()
+    val curatorError by viewModel.curatorError.collectAsStateWithLifecycle()
+    val isGeneratingTasteAi by viewModel.isGeneratingTasteAi.collectAsStateWithLifecycle()
+    val tasteAiError by viewModel.tasteAiError.collectAsStateWithLifecycle()
 
     var showSortSheet by remember { mutableStateOf(false) }
     var showHygieneSheet by remember { mutableStateOf(false) }
     var showCompassSheet by remember { mutableStateOf(false) }
+    var showCuratorSheet by remember { mutableStateOf(false) }
+    var showCreateCollectionDialog by remember { mutableStateOf(false) }
+    var showTasteDnaSheet by remember { mutableStateOf(false) }
+    var openedCollectionId by remember { mutableStateOf<Long?>(null) }
     val activeTranslationJobs = remember(translationJobs) {
         translationJobs.values.sortedByDescending { it.startedAtMillis }
     }
@@ -164,7 +179,7 @@ fun LibraryScreen(
     val currentSortLabel = when (selectedTab) {
         LibraryTab.AUTHORS -> authorSort.label
         LibraryTab.SERIES -> seriesSort.label
-        LibraryTab.ALL_BOOKS, LibraryTab.TRANSLATED, LibraryTab.SHELVES -> bookSort.label
+        LibraryTab.ALL_BOOKS, LibraryTab.TRANSLATED, LibraryTab.SHELVES, LibraryTab.COLLECTIONS -> bookSort.label
     }
 
     // Collapsing top title + search area so books get maximum breathing room while scrolling
@@ -361,6 +376,7 @@ fun LibraryScreen(
             EditorialUnderlineTabBar(
                 selectedTab = selectedTab,
                 translatedCount = translatedBooks.size,
+                collectionsCount = collections.size,
                 hasRunningTranslation = hasRunningTranslation,
                 onSelectTab = {
                     headerCollapsePx = 0f
@@ -752,6 +768,20 @@ fun LibraryScreen(
                 }
             }
 
+            LibraryTab.COLLECTIONS -> {
+                CollectionsTabContent(
+                    collections = collections,
+                    itemsByCollection = collectionItemsByCollection,
+                    booksById = booksById,
+                    tasteDna = localTasteDna,
+                    tasteProfile = tasteProfile,
+                    onOpenAiCurator = { showCuratorSheet = true },
+                    onCreateManualCollection = { showCreateCollectionDialog = true },
+                    onOpenTasteDna = { showTasteDnaSheet = true },
+                    onOpenCollection = { col -> openedCollectionId = col.id }
+                )
+            }
+
             LibraryTab.TRANSLATED -> {
                 if (activeTranslationJobs.isEmpty() && translatedBooks.isEmpty()) {
                     EmptyPlaceholder(
@@ -863,6 +893,76 @@ fun LibraryScreen(
             onOpenReader = onOpenReader,
             onDismiss = { showCompassSheet = false }
         )
+    }
+
+    if (showCuratorSheet) {
+        LibraryCuratorSheet(
+            totalBooksCount = allBooksCount,
+            draft = curatorDraft,
+            isLoading = isCuratingRoadmap,
+            errorMessage = curatorError,
+            onGenerate = viewModel::generateCuratedRoadmap,
+            onSaveDraft = { draft ->
+                viewModel.saveCuratedRoadmap(draft)
+                showCuratorSheet = false
+            },
+            onOpenBookDetail = { id ->
+                showCuratorSheet = false
+                onOpenBookDetail(id)
+            },
+            onDismiss = {
+                viewModel.clearCuratorDraft()
+                showCuratorSheet = false
+            }
+        )
+    }
+
+    if (showCreateCollectionDialog) {
+        CreateCollectionDialog(
+            onCreate = { title, desc, accent, ordered ->
+                viewModel.createManualCollection(title, desc, accent, ordered)
+            },
+            onDismiss = { showCreateCollectionDialog = false }
+        )
+    }
+
+    if (showTasteDnaSheet) {
+        TasteDnaSheet(
+            dna = localTasteDna,
+            aiProfile = tasteProfile,
+            isGeneratingAi = isGeneratingTasteAi,
+            aiError = tasteAiError,
+            onGenerateAiPortrait = viewModel::generateAiTastePortrait,
+            onCurateFromDna = { showCuratorSheet = true },
+            onDismiss = { showTasteDnaSheet = false }
+        )
+    }
+
+    openedCollectionId?.let { colId ->
+        val col = collections.firstOrNull { it.id == colId }
+        if (col != null) {
+            CollectionDetailSheet(
+                collection = col,
+                items = collectionItemsByCollection[col.id].orEmpty(),
+                booksById = booksById,
+                allBooks = allBooksList,
+                onOpenBook = { id ->
+                    openedCollectionId = null
+                    onOpenBookDetail(id)
+                },
+                onAddBookToCollection = { bId, rat, tag ->
+                    viewModel.addBookToCollection(col.id, bId, rat, tag)
+                },
+                onRemoveItem = { itemId -> viewModel.removeCollectionItem(col.id, itemId) },
+                onMoveItem = { itemId, up -> viewModel.moveCollectionItem(col.id, itemId, up) },
+                onUpdateItemNote = { itemId, rat, tag -> viewModel.updateCollectionItemNote(col.id, itemId, rat, tag) },
+                onDeleteCollection = {
+                    viewModel.deleteCollection(col.id)
+                    openedCollectionId = null
+                },
+                onDismiss = { openedCollectionId = null }
+            )
+        }
     }
 
     if (showHygieneSheet) {
@@ -1267,6 +1367,7 @@ private fun VibeSearchResultRow(
 private fun EditorialUnderlineTabBar(
     selectedTab: LibraryTab,
     translatedCount: Int,
+    collectionsCount: Int = 0,
     hasRunningTranslation: Boolean,
     onSelectTab: (LibraryTab) -> Unit
 ) {
@@ -1303,10 +1404,10 @@ private fun EditorialUnderlineTabBar(
                                 modifier = Modifier.size(14.dp)
                             )
                         }
-                        val label = if (tab == LibraryTab.TRANSLATED && translatedCount > 0) {
-                            "${tab.label} ($translatedCount)"
-                        } else {
-                            tab.label
+                        val label = when {
+                            tab == LibraryTab.TRANSLATED && translatedCount > 0 -> "${tab.label} ($translatedCount)"
+                            tab == LibraryTab.COLLECTIONS && collectionsCount > 0 -> "${tab.label} ($collectionsCount)"
+                            else -> tab.label
                         }
                         Text(
                             text = label,

@@ -30,7 +30,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -106,6 +109,17 @@ fun BookDetailScreen(
 
     val allJobs by viewModel.translationJobs.collectAsStateWithLifecycle()
     val activeJob = allJobs[bookId]
+    val allAnalysisJobs by viewModel.bookAnalysisJobs.collectAsStateWithLifecycle()
+    val activeAnalysisJob = allAnalysisJobs[bookId]
+    val analyzedChaptersFlow = remember(bookId) { viewModel.observeBookAnalysisChapterCount(bookId) }
+    val analyzedChaptersCount by analyzedChaptersFlow.collectAsStateWithLifecycle(initialValue = 0)
+    val collections by viewModel.collections.collectAsStateWithLifecycle()
+    val collectionItemsByCollection by viewModel.collectionItemsByCollection.collectAsStateWithLifecycle()
+    val memberCollectionIds = remember(collectionItemsByCollection, bookId) {
+        collectionItemsByCollection
+            .filterValues { items -> items.any { it.bookId == bookId } }
+            .keys
+    }
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val enrichingIds by viewModel.enrichingBookIds.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
@@ -125,6 +139,7 @@ fun BookDetailScreen(
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showTranslateSheet by remember { mutableStateOf(false) }
+    var showAddToCollectionSheet by remember { mutableStateOf(false) }
     var expandSynopsis by remember { mutableStateOf(false) }
 
     val currentBook = book
@@ -504,7 +519,80 @@ fun BookDetailScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(10.dp))
+
+                    // Full-Book AI Analysis (Characters, Relationship Graph & Zero-Spoiler Timeline) + Add to Collection
+                    if (activeAnalysisJob != null && activeAnalysisJob.isActive) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Analyzing book: Ch. ${activeAnalysisJob.currentChapter}/${activeAnalysisJob.totalChapters.coerceAtLeast(1)} (${activeAnalysisJob.charactersFound} cast)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.cancelFullBookAnalysis(currentBook.id) },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Cancel", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { activeAnalysisJob.progress.coerceIn(0.02f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.startFullBookAnalysis(currentBook, forceRebuild = false) },
+                                modifier = Modifier.weight(1.1f),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp, horizontal = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (analyzedChaptersCount > 0) "Analyzed ($analyzedChaptersCount ch.)" else "Analyze Book",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showAddToCollectionSheet = true },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp, horizontal = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (memberCollectionIds.isNotEmpty()) "Lists (${memberCollectionIds.size})" else "Add to List",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
 
                     // Reading status selector
                     FlowRow(
@@ -621,6 +709,21 @@ fun BookDetailScreen(
                 viewModel.updateBookMetadata(currentBook.id, title, author, series, index, lang)
                 showEditDialog = false
             }
+        )
+    }
+
+    if (showAddToCollectionSheet && currentBook != null) {
+        AddBookToCollectionSheet(
+            book = currentBook,
+            collections = collections,
+            memberCollectionIds = memberCollectionIds,
+            onToggleMembership = { colId, isMember ->
+                viewModel.toggleBookInCollection(colId, currentBook.id, isMember)
+            },
+            onCreateNewCollection = { title, desc, accent, ordered ->
+                viewModel.createManualCollection(title, desc, accent, ordered, initialBookId = currentBook.id)
+            },
+            onDismiss = { showAddToCollectionSheet = false }
         )
     }
 

@@ -7,6 +7,7 @@ import com.bookphone.app.data.audio.RussianIpaG2p
 import com.bookphone.app.data.audio.RussianPiperModelManager
 import com.bookphone.app.data.audio.RussianTextNormalizer
 import com.bookphone.app.data.booktranslate.BookTranslationManager
+import com.bookphone.app.data.companion.BookAnalysisManager
 import com.bookphone.app.data.companion.SpoilerFreeCompanion
 import com.bookphone.app.data.db.BookPhoneDatabase
 import com.bookphone.app.data.lexical.LexicalCompassEngine
@@ -14,6 +15,7 @@ import com.bookphone.app.data.prefs.AiConfigPreferences
 import com.bookphone.app.data.prefs.ReaderPreferences
 import com.bookphone.app.data.scanner.LibraryScanner
 import com.bookphone.app.data.search.FullTextSearchEngine
+import com.bookphone.app.data.smartlib.LibraryCuratorEngine
 import com.bookphone.app.data.sync.BackupSyncManager
 import com.bookphone.app.data.translate.EnglishAiCoach
 import com.bookphone.app.data.translate.MlKitTranslator
@@ -47,6 +49,12 @@ class BookPhoneApplication : Application() {
     val passageSimplifier: PassageSimplifier by lazy { PassageSimplifier(database) }
     val paragraphRepairService: ParagraphRepairService by lazy { ParagraphRepairService(database) }
     val spoilerFreeCompanion: SpoilerFreeCompanion by lazy { SpoilerFreeCompanion(database) }
+    val bookAnalysisManager: BookAnalysisManager by lazy {
+        BookAnalysisManager(this, database, appScope)
+    }
+    val libraryCuratorEngine: LibraryCuratorEngine by lazy {
+        LibraryCuratorEngine(database)
+    }
     val lexicalCompassEngine: LexicalCompassEngine by lazy {
         LexicalCompassEngine(this, database, appScope)
     }

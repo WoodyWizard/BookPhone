@@ -81,6 +81,7 @@ import com.bookphone.app.data.parser.BookChapter
 import com.bookphone.app.data.prefs.ReaderFontOption
 import com.bookphone.app.data.prefs.ReaderSettings
 import com.bookphone.app.data.prefs.ReaderThemeMode
+import com.bookphone.app.data.prefs.WordTierHighlightMode
 import com.bookphone.app.ui.theme.LiterataFontFamily
 import com.bookphone.app.ui.theme.ReaderPalette
 import com.bookphone.app.ui.theme.ReaderScopedTheme
@@ -259,10 +260,48 @@ fun ReaderAppearanceSheet(
                 checked = settings.highlightLearningWords,
                 onCheckedChange = { c -> onUpdate { it.copy(highlightLearningWords = c) } }
             )
+            if (settings.highlightLearningWords) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Lookup Tiers",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    WordTierHighlightMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.wordTierMode == mode,
+                            onClick = { onUpdate { it.copy(wordTierMode = mode) } },
+                            label = { Text(mode.label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                            shape = RoundedCornerShape(9.dp)
+                        )
+                    }
+                }
+            }
             SettingSwitchRow(
                 label = "Auto-save looked-up words",
                 checked = settings.autoSaveTranslatedWords,
                 onCheckedChange = { c -> onUpdate { it.copy(autoSaveTranslatedWords = c) } }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            SettingSwitchRow(
+                label = "Color character names in text",
+                checked = settings.highlightCharacterNames,
+                onCheckedChange = { c -> onUpdate { it.copy(highlightCharacterNames = c) } }
+            )
+            SettingSwitchRow(
+                label = "Chapter intro card (POV & scene)",
+                checked = settings.showChapterIntroCard,
+                onCheckedChange = { c -> onUpdate { it.copy(showChapterIntroCard = c) } }
+            )
+            SettingSwitchRow(
+                label = "End-of-chapter debrief card",
+                checked = settings.showChapterDebriefCard,
+                onCheckedChange = { c -> onUpdate { it.copy(showChapterDebriefCard = c) } }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             SettingSwitchRow(

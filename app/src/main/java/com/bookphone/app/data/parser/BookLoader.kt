@@ -26,7 +26,7 @@ object BookLoader {
                 )
             )
 
-        when (book.format) {
+        val rawDoc = when (book.format) {
             BookFormat.FB2 -> Fb2Parser.parseDocument(localFile, isZip = false)
             BookFormat.FB2_ZIP -> Fb2Parser.parseDocument(localFile, isZip = true)
             BookFormat.EPUB -> EpubParser.parseDocument(localFile)
@@ -34,6 +34,7 @@ object BookLoader {
             BookFormat.TXT, BookFormat.RTF, BookFormat.HTML -> PlainTextParser.parseDocument(localFile, book.format)
             else -> PlainTextParser.parseDocument(localFile, BookFormat.TXT)
         }
+        SmartChapterSplitter.normalizeIfNeeded(rawDoc)
     }
 
     suspend fun resolveReadableFile(context: Context, book: BookEntity): File? = withContext(Dispatchers.IO) {

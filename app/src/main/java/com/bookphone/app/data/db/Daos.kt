@@ -414,8 +414,17 @@ interface CompanionDao {
     @Query("SELECT * FROM chapter_digests WHERE bookId = :bookId AND chapterIndex <= :maxChapter ORDER BY chapterIndex ASC")
     suspend fun getDigestsUpTo(bookId: Long, maxChapter: Int): List<ChapterDigestEntity>
 
+    @Query("SELECT * FROM chapter_digests WHERE bookId = :bookId AND chapterIndex <= :maxChapter ORDER BY chapterIndex ASC")
+    fun observeDigestsUpTo(bookId: Long, maxChapter: Int): Flow<List<ChapterDigestEntity>>
+
     @Query("SELECT * FROM chapter_digests WHERE bookId = :bookId ORDER BY chapterIndex ASC")
     fun observeDigests(bookId: Long): Flow<List<ChapterDigestEntity>>
+
+    @Query("SELECT * FROM chapter_digests WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    suspend fun getAllDigestsSync(bookId: Long): List<ChapterDigestEntity>
+
+    @Query("DELETE FROM chapter_digests WHERE bookId = :bookId")
+    suspend fun clearDigestsForBook(bookId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDigest(entity: ChapterDigestEntity)
@@ -425,6 +434,9 @@ interface CompanionDao {
 
     @Query("SELECT * FROM lore_entities WHERE bookId = :bookId AND firstChapter <= :maxChapter ORDER BY firstChapter ASC")
     suspend fun getLoreUpToSync(bookId: Long, maxChapter: Int): List<LoreEntity>
+
+    @Query("SELECT * FROM lore_entities WHERE bookId = :bookId ORDER BY firstChapter ASC, canonicalName ASC")
+    suspend fun getAllLoreForBookSync(bookId: Long): List<LoreEntity>
 
     @Query("SELECT * FROM lore_entities WHERE bookId = :bookId AND LOWER(canonicalName) = LOWER(:name) LIMIT 1")
     suspend fun findLoreByName(bookId: Long, name: String): LoreEntity?
@@ -594,4 +606,65 @@ interface QuoteHighlightDao {
 
     @Query("DELETE FROM quote_highlights WHERE id = :id")
     suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface CollectionDao {
+
+    @Query("SELECT * FROM book_collections ORDER BY updatedAt DESC, createdAt DESC")
+    fun observeAllCollections(): Flow<List<BookCollectionEntity>>
+
+    @Query("SELECT * FROM book_collections ORDER BY updatedAt DESC, createdAt DESC")
+    suspend fun getAllCollectionsSync(): List<BookCollectionEntity>
+
+    @Query("SELECT * FROM book_collections WHERE id = :id LIMIT 1")
+    suspend fun getCollectionById(id: Long): BookCollectionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCollection(entity: BookCollectionEntity): Long
+
+    @Query("UPDATE book_collections SET updatedAt = :updatedAt WHERE id = :collectionId")
+    suspend fun touchCollection(collectionId: Long, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM book_collections WHERE id = :collectionId")
+    suspend fun deleteCollectionById(collectionId: Long)
+
+    @Query("SELECT * FROM book_collection_items ORDER BY collectionId ASC, orderIndex ASC, id ASC")
+    fun observeAllItems(): Flow<List<BookCollectionItemEntity>>
+
+    @Query("SELECT * FROM book_collection_items WHERE collectionId = :collectionId ORDER BY orderIndex ASC, id ASC")
+    fun observeItemsForCollection(collectionId: Long): Flow<List<BookCollectionItemEntity>>
+
+    @Query("SELECT * FROM book_collection_items WHERE collectionId = :collectionId ORDER BY orderIndex ASC, id ASC")
+    suspend fun getItemsForCollectionSync(collectionId: Long): List<BookCollectionItemEntity>
+
+    @Query("SELECT * FROM book_collection_items ORDER BY collectionId ASC, orderIndex ASC, id ASC")
+    suspend fun getAllItemsSync(): List<BookCollectionItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItem(item: BookCollectionItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItems(items: List<BookCollectionItemEntity>)
+
+    @Query("DELETE FROM book_collection_items WHERE id = :itemId")
+    suspend fun deleteItemById(itemId: Long)
+
+    @Query("DELETE FROM book_collection_items WHERE collectionId = :collectionId AND bookId = :bookId")
+    suspend fun deleteBookFromCollection(collectionId: Long, bookId: Long)
+
+    @Query("UPDATE book_collection_items SET orderIndex = :orderIndex WHERE id = :itemId")
+    suspend fun updateItemOrder(itemId: Long, orderIndex: Int)
+
+    @Query("UPDATE book_collection_items SET rationale = :rationale, stepTag = :stepTag WHERE id = :itemId")
+    suspend fun updateItemNote(itemId: Long, rationale: String, stepTag: String)
+
+    @Query("SELECT * FROM library_taste_profile WHERE id = 1 LIMIT 1")
+    fun observeTasteProfile(): Flow<LibraryTasteProfileEntity?>
+
+    @Query("SELECT * FROM library_taste_profile WHERE id = 1 LIMIT 1")
+    suspend fun getTasteProfileSync(): LibraryTasteProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTasteProfile(profile: LibraryTasteProfileEntity)
 }

@@ -245,7 +245,15 @@ data class ChapterDigestEntity(
     val endSceneState: String = "",
     val loreDeltasJson: String = "[]",
     val mysteriesJson: String = "[]",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    // v3.0 Structured Chapter Pulse, Scene Timeline & Character Presence
+    val chapterTitle: String = "",
+    val povCharacter: String = "",
+    val settingLocation: String = "",
+    val settingTime: String = "",
+    val sceneHook: String = "",
+    val debriefBulletsJson: String = "[]",
+    val presentCharactersJson: String = "[]"
 )
 
 @Entity(
@@ -268,7 +276,12 @@ data class LoreEntity(
     val blurbEn: String = "",
     val statusTag: String = "",
     val edgesJson: String = "[]",
-    val upToChapter: Int = 0
+    val upToChapter: Int = 0,
+    // v3.0 Semantic Color & Per-Chapter Spoiler-Gated Evolution Snapshots
+    val colorSlot: Int = -1,
+    val faction: String = "",
+    val roleTag: String = "",
+    val chapterSnapshotsJson: String = "[]"
 )
 
 @Entity(
@@ -418,6 +431,66 @@ data class QuoteHighlightEntity(
     val colorKey: String = "amber", // amber | sage | sky | rose
     val tags: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "book_collections",
+    indices = [Index(value = ["updatedAt"])]
+)
+data class BookCollectionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val title: String,
+    val description: String = "",
+    val accentColorKey: String = "terracotta", // terracotta | sage | cobalt | plum | amber | slate
+    val isOrderedRoadmap: Boolean = true,
+    val isAiGenerated: Boolean = false,
+    val sourcePrompt: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "book_collection_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookCollectionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["collectionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["collectionId"]),
+        Index(value = ["bookId"]),
+        Index(value = ["collectionId", "orderIndex"])
+    ]
+)
+data class BookCollectionItemEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val collectionId: Long,
+    val bookId: Long? = null, // null = Missing Classic / Ghost Recommendation Slot
+    val orderIndex: Int = 0,
+    val stepTag: String = "", // Entry | Core | Deep | Masterpiece | Bonus
+    val rationale: String = "",
+    val missingTitle: String = "",
+    val missingAuthor: String = "",
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "library_taste_profile")
+data class LibraryTasteProfileEntity(
+    @PrimaryKey
+    val id: Int = 1,
+    val archetype: String = "",
+    val summaryRu: String = "",
+    val summaryEn: String = "",
+    val favoriteThemesJson: String = "[]",
+    val blindSpotsJson: String = "[]",
+    val bookCountSnapshot: Int = 0,
+    val modelId: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 )
 

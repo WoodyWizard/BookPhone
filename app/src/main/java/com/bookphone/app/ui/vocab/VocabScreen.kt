@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -43,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +66,7 @@ import com.bookphone.app.data.db.VocabCardEntity
 import com.bookphone.app.data.db.WordLookupEntity
 import com.bookphone.app.data.translate.GrammarBreakdown
 import com.bookphone.app.data.translate.OfflineDictionary
+import com.bookphone.app.data.translate.WordLookupTier
 import com.bookphone.app.ui.reader.GrammarAnalysisSheet
 import com.bookphone.app.ui.theme.EmptyPlaceholder
 import com.bookphone.app.ui.theme.LiterataFontFamily
@@ -175,10 +179,21 @@ fun VocabScreen(
         }
 
         if (sectionTab == 1) {
+            var sortByTier by remember { mutableStateOf(false) }
+            val displayedUnderlined = remember(underlinedLookups, sortByTier) {
+                if (sortByTier) {
+                    underlinedLookups.sortedWith(
+                        compareByDescending<WordLookupEntity> { it.lookupCount }
+                            .thenByDescending { it.lastSeenAt }
+                    )
+                } else {
+                    underlinedLookups
+                }
+            }
             if (underlinedLookups.isEmpty()) {
                 EmptyPlaceholder(
                     title = "No underlined words",
-                    subtitle = "Words you tap while reading appear here so you can remove accidental underlines individually or all at once."
+                    subtitle = "Words you tap while reading appear here with their lookup tier so you can review or clear accidental underlines."
                 )
             } else {
                 Row(
@@ -186,29 +201,41 @@ fun VocabScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Tapped words underlined in books",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
+                    FilterChip(
+                        selected = !sortByTier,
+                        onClick = { sortByTier = false },
+                        label = { Text("Recent", maxLines = 1, softWrap = false) },
+                        shape = RoundedCornerShape(9.dp)
                     )
+                    FilterChip(
+                        selected = sortByTier,
+                        onClick = { sortByTier = true },
+                        label = { Text("Highest Tier", maxLines = 1, softWrap = false) },
+                        shape = RoundedCornerShape(9.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = { showClearUnderlinedDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Rounded.FormatClear, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Clear all")
                     }
                 }
+                val underlinedListState = rememberLazyListState()
+                LaunchedEffect(sortByTier) {
+                    underlinedListState.scrollToItem(0)
+                }
                 LazyColumn(
+                    state = underlinedListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(underlinedLookups, key = { it.lemma }) { item ->
+                    items(displayedUnderlined, key = { it.lemma }) { item ->
                         val cachedCtx = cachedContextByWord[item.displayWord.trim().lowercase()]
                             ?: cachedContextByWord[item.lemma.trim().lowercase()].orEmpty()
                         UnderlinedWordRow(
@@ -735,6 +762,9 @@ private fun UnderlinedWordRow(
 ) {
     val label = item.displayWord.ifBlank { item.lemma }
     val showLemma = item.lemma.isNotBlank() && !item.lemma.equals(label, ignoreCase = true)
+    val isDark = isSystemInDarkTheme()
+    val tier = WordLookupTier.fromLookupCount(item.lookupCount)
+    val tierColor = tier.accentColor(isDark)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -767,6 +797,18 @@ private fun UnderlinedWordRow(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = tierColor.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "${tier.label} · ${item.lookupCount}x",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tierColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
                 }
                 if (cachedContext.isNotBlank()) {
                     Text(
@@ -777,11 +819,6 @@ private fun UnderlinedWordRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = if (item.lookupCount == 1) "Tapped 1x" else "Tapped ${item.lookupCount}x",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
             IconButton(onClick = onSpeak, modifier = Modifier.size(34.dp)) {
                 Icon(

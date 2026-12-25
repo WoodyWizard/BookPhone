@@ -1,7 +1,9 @@
 package com.bookphone.app.data.parser
 
+import com.bookphone.app.data.search.FullTextChunk
 import org.jsoup.Jsoup
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -13,6 +15,7 @@ object PlainTextParser {
         "^(chapter|part|prologue|epilogue|глава|часть|пролог|эпилог)\\b.{0,80}$",
         RegexOption.IGNORE_CASE
     )
+    private val htmlTitleRegex = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     fun parseMetadata(file: File, format: String): BookMetadata {
         val sampleBytes = file.inputStream().use { ins ->
@@ -20,15 +23,18 @@ object PlainTextParser {
             val n = ins.read(buf)
             if (n > 0) buf.copyOf(n) else ByteArray(0)
         }
+        val decoded = decodeTextSmart(sampleBytes)
         val text = when (format) {
-            "RTF" -> stripRtf(decodeTextSmart(sampleBytes))
-            "HTML" -> Jsoup.parse(decodeTextSmart(sampleBytes)).text()
-            else -> decodeTextSmart(sampleBytes)
+            "RTF" -> stripRtf(decoded)
+            "HTML" -> FastTextExtractor.stripMarkupFast(decoded, 2400)
+            else -> decoded
         }
 
         val (fbTitle, fbAuthor, fbSeries) = MetadataNormalizer.parseFallbackFromFileName(file.name)
         val htmlTitle = if (format == "HTML") {
-            Jsoup.parse(decodeTextSmart(sampleBytes)).title().takeIf { it.isNotBlank() }
+            htmlTitleRegex.find(decoded)?.groupValues?.getOrNull(1)
+                ?.let { FastTextExtractor.stripMarkupFast(it, 160).trim() }
+                ?.takeIf { it.isNotBlank() }
         } else {
             null
         }
@@ -43,6 +49,81 @@ object PlainTextParser {
             language = lang,
             annotation = text.lineSequence().filter { it.isNotBlank() }.take(3).joinToString(" ").take(400)
         )
+    }
+
+    /**
+     * Random-access lexical sampler for TXT/RTF/HTML: reads 3 x 10 KB windows instead of the full file.
+     */
+    fun extractLexicalSampleFast(file: File, format: String, targetChars: Int = 13_500): String {
+        if (!file.isFile) return ""
+        val len = file.length()
+        if (len <= 0L) return ""
+        if (format == "RTF" || len <= 36_000L) {
+            val rawBytes = if (len <= 48_000L) {
+                file.readBytes()
+            } else {
+                file.inputStream().use { ins ->
+                    val b = ByteArray(48 * 1024)
+                    val n = ins.read(b)
+                    if (n > 0) b.copyOf(n) else ByteArray(0)
+                }
+            }
+            val decoded = decodeTextSmart(rawBytes)
+            val clean = when (format) {
+                "RTF" -> stripRtf(decoded)
+                "HTML" -> FastTextExtractor.stripMarkupFast(decoded, targetChars)
+                else -> decoded
+            }
+            return clean.take(targetChars)
+        }
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val positions = longArrayOf(len / 10L, len / 2L, (len * 3L) / 4L)
+                val buf = ByteArray(10 * 1024)
+                val sb = StringBuilder(targetChars + 512)
+                val perSlice = targetChars / 3
+                for (pos in positions) {
+                    raf.seek(pos)
+                    val n = raf.read(buf)
+                    if (n <= 0) continue
+                    val sliceBytes = if (n == buf.size) buf else buf.copyOf(n)
+                    val decoded = decodeTextSmart(sliceBytes)
+                    val clean = if (format == "HTML") {
+                        FastTextExtractor.stripMarkupFast(decoded, perSlice)
+                    } else {
+                        decoded.take(perSlice)
+                    }
+                    if (clean.isNotBlank()) sb.append(clean).append('\n')
+                    if (sb.length >= targetChars) break
+                }
+                sb.toString()
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    /**
+     * Fast direct chunk extractor for TXT/HTML/RTF without Jsoup DOM allocation.
+     */
+    fun extractChaptersTextFast(file: File, format: String, maxChunkChars: Int = 1400): List<FullTextChunk> {
+        val rawBytes = file.readBytes()
+        val decoded = decodeTextSmart(rawBytes)
+        if (format == "HTML") {
+            val (title, chunks) = FastTextExtractor.extractHtmlChunksFast(
+                html = decoded,
+                chapterIndex = 0,
+                chapterTitle = MetadataNormalizer.normalizeTitle(null, file.name),
+                maxChunkChars = maxChunkChars
+            )
+            return if (!title.isNullOrBlank()) chunks.map { it.copy(chapterTitle = title) } else chunks
+        }
+        val doc = parseDocument(file, format)
+        val out = mutableListOf<FullTextChunk>()
+        for (ch in doc.chapters) {
+            out.addAll(com.bookphone.app.data.search.FullTextSearchEngine.chunkChapterBlocks(ch, maxChunkChars))
+        }
+        return out
     }
 
     fun parseDocument(file: File, format: String): BookDocument {

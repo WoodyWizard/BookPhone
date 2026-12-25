@@ -12,14 +12,28 @@ object CoverGenerator {
 
     private const val TARGET_MAX_WIDTH = 420
     private const val TARGET_MAX_HEIGHT = 640
+    private const val HEX = "0123456789abcdef"
+
+    @Volatile
+    private var cachedCoversDir: File? = null
 
     fun coversDir(context: Context): File {
-        return File(context.filesDir, "covers").apply { mkdirs() }
+        cachedCoversDir?.let { if (it.exists()) return it }
+        return File(context.filesDir, "covers").apply {
+            mkdirs()
+            cachedCoversDir = this
+        }
     }
 
     fun saveCoverThumbnail(context: Context, key: String, rawBytes: ByteArray): String? {
         if (rawBytes.isEmpty()) return null
         return try {
+            val outFile = File(coversDir(context), "${sha1Short(key)}.webp")
+            // Fast path: reuse already-generated thumbnail on rescan without decoding/re-encoding WebP!
+            if (outFile.exists() && outFile.length() > 128L) {
+                return outFile.absolutePath
+            }
+
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -41,7 +55,6 @@ object CoverGenerator {
             val scaled = scaleDownIfNeeded(decoded)
             if (scaled !== decoded) decoded.recycle()
 
-            val outFile = File(coversDir(context), "${sha1Short(key)}.webp")
             saveBitmapAsWebp(scaled, outFile)
             scaled.recycle()
             outFile.absolutePath
@@ -88,6 +101,12 @@ object CoverGenerator {
 
     private fun sha1Short(input: String): String {
         val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.take(10).joinToString("") { "%02x".format(it) }
+        val chars = CharArray(20)
+        for (i in 0 until 10) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = HEX[v ushr 4]
+            chars[i * 2 + 1] = HEX[v and 0x0F]
+        }
+        return String(chars)
     }
 }

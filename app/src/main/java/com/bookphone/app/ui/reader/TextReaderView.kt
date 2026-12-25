@@ -72,7 +72,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -90,6 +92,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1102,13 +1105,6 @@ private fun RenderPageItem(
                                         val isLearning = bestEntry.level == WordMemoryLevel.LEARNING
                                         if (isLearning || tok.text.lowercase() !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS) {
                                             underlines.add(TierUnderlineSpan(s, e, bestEntry.tier, isLearning))
-                                            if (wordTierMode == WordTierHighlightMode.UNDERLINE_TINT || isLearning) {
-                                                addStyle(
-                                                    SpanStyle(background = bestEntry.tier.softTintColor(palette.isDark)),
-                                                    s,
-                                                    e
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1232,8 +1228,15 @@ private fun RenderPageItem(
                             .weight(1f)
                             .drawBehind {
                                 val lr = layoutResult ?: return@drawBehind
-                                val textLen = lr.layoutInput.text.length
+                                val layoutText = lr.layoutInput.text.text
+                                val textLen = layoutText.length
                                 if (textLen <= 0 || tierSpans.isEmpty()) return@drawBehind
+                                val isJustified = item.textStyle.textAlign == TextAlign.Justify
+                                val drawSoftWash = wordTierMode == WordTierHighlightMode.UNDERLINE_TINT
+                                val padH = 1.6.dp.toPx()
+                                val padV = 1.5.dp.toPx()
+                                val cornerPx = 4.dp.toPx()
+
                                 for (span in tierSpans) {
                                     val s = span.start.coerceIn(0, textLen - 1)
                                     val e = (span.end - 1).coerceIn(s, textLen - 1)
@@ -1242,29 +1245,57 @@ private fun RenderPageItem(
                                     if (lineStart != lineEnd) continue
                                     val boxS = lr.getBoundingBox(s)
                                     val boxE = lr.getBoundingBox(e)
+                                    val (spanLeft, spanRight) = computeJustifiedSpanHorizontal(
+                                        lr = lr,
+                                        text = layoutText,
+                                        lineIdx = lineStart,
+                                        startChar = s,
+                                        endCharInclusive = e,
+                                        rawLeft = boxS.left,
+                                        rawRight = boxE.right,
+                                        isJustified = isJustified,
+                                        layoutWidth = size.width
+                                    )
                                     val color = span.tier.accentColor(palette.isDark)
+
+                                    // Delicate rounded soft background wash for ALL tracked words (never merges across lines or neighbors!)
+                                    if (drawSoftWash) {
+                                        val pillTop = (boxS.top + padV).coerceAtMost(boxS.bottom - 2.dp.toPx())
+                                        val pillBottom = (boxS.bottom - padV * 0.7f).coerceAtLeast(pillTop + 2.dp.toPx())
+                                        val pillLeft = (spanLeft - padH).coerceAtLeast(0f)
+                                        val pillRight = (spanRight + padH).coerceAtMost(size.width)
+                                        if (pillRight > pillLeft) {
+                                            drawRoundRect(
+                                                color = span.tier.softTintColor(palette.isDark),
+                                                topLeft = Offset(pillLeft, pillTop),
+                                                size = Size(pillRight - pillLeft, pillBottom - pillTop),
+                                                cornerRadius = CornerRadius(cornerPx, cornerPx)
+                                            )
+                                        }
+                                    }
+
                                     val strokePx = when (span.tier) {
                                         WordLookupTier.COMMON -> 1.15.dp.toPx()
                                         WordLookupTier.UNCOMMON -> 1.45.dp.toPx()
                                         WordLookupTier.RARE -> 1.65.dp.toPx()
                                         WordLookupTier.EPIC -> 1.85.dp.toPx()
-                                        WordLookupTier.LEGENDARY -> 2.1.dp.toPx()
-                                        WordLookupTier.MYTHIC -> 2.25.dp.toPx()
+                                        WordLookupTier.LEGENDARY -> 2.05.dp.toPx()
+                                        WordLookupTier.MYTHIC -> 2.2.dp.toPx()
                                     }
-                                    val alpha = if (span.tier == WordLookupTier.COMMON && !span.isSavedLearning) 0.52f else 0.90f
+                                    val alpha = if (span.tier == WordLookupTier.COMMON && !span.isSavedLearning) 0.56f else 0.88f
                                     val y = (boxS.bottom - 1.5.dp.toPx()).coerceAtLeast(boxS.top)
                                     drawLine(
                                         color = color.copy(alpha = alpha),
-                                        start = Offset(boxS.left, y),
-                                        end = Offset(boxE.right, y),
+                                        start = Offset(spanLeft, y),
+                                        end = Offset(spanRight, y),
                                         strokeWidth = strokePx,
                                         cap = StrokeCap.Round
                                     )
                                     if (span.tier == WordLookupTier.MYTHIC) {
                                         drawLine(
                                             color = color.copy(alpha = 0.55f),
-                                            start = Offset(boxS.left, y + 2.6.dp.toPx()),
-                                            end = Offset(boxE.right, y + 2.6.dp.toPx()),
+                                            start = Offset(spanLeft, y + 2.5.dp.toPx()),
+                                            end = Offset(spanRight, y + 2.5.dp.toPx()),
                                             strokeWidth = 1.dp.toPx(),
                                             cap = StrokeCap.Round
                                         )
@@ -1286,7 +1317,13 @@ private fun RenderPageItem(
                                             return@detectTapGestures
                                         }
                                         val lr = layoutResult ?: return@detectTapGestures
-                                        val charIdx = lr.getOffsetForPosition(offset)
+                                        val isJustified = item.textStyle.textAlign == TextAlign.Justify
+                                        val charIdx = resolveOffsetForTap(
+                                            lr = lr,
+                                            text = lr.layoutInput.text.text,
+                                            tapOffset = offset,
+                                            isJustified = isJustified
+                                        )
                                         val yFrac = ((blockTopY + offset.y - viewportTopY) / viewportHeightPx.coerceAtLeast(1f))
                                             .coerceIn(0f, 1f)
                                         val noteRef = item.footnoteRefs.firstOrNull { charIdx in it.start..it.end }
@@ -1942,4 +1979,124 @@ private fun ChapterDebriefEndCard(
             }
         }
     }
+}
+
+/**
+ * Pure justification math helper (unit-testable without Android StaticLayout).
+ * Compensates for Android StaticLayout's getBoundingBox() ignoring JUSTIFICATION_MODE_INTER_WORD
+ * extra inter-word spacing on non-final justified lines. Self-calibrates to 0 shift whenever
+ * the platform layout already includes justification (slack <= 0.5 px).
+ */
+internal fun computeJustifiedHorizontalShift(
+    rawLeft: Float,
+    rawRight: Float,
+    unjustifiedLineRight: Float,
+    layoutWidth: Float,
+    totalSpacesOnLine: Int,
+    spacesBeforeStart: Int,
+    spacesBeforeEnd: Int
+): Pair<Float, Float> {
+    if (totalSpacesOnLine <= 0) return rawLeft to rawRight
+    val slack = (layoutWidth - unjustifiedLineRight).coerceAtLeast(0f)
+    if (slack < 0.5f) return rawLeft to rawRight
+    val extraPerSpace = slack / totalSpacesOnLine.toFloat()
+    return (rawLeft + spacesBeforeStart * extraPerSpace) to (rawRight + spacesBeforeEnd * extraPerSpace)
+}
+
+private fun computeJustifiedSpanHorizontal(
+    lr: TextLayoutResult,
+    text: String,
+    lineIdx: Int,
+    startChar: Int,
+    endCharInclusive: Int,
+    rawLeft: Float,
+    rawRight: Float,
+    isJustified: Boolean,
+    layoutWidth: Float
+): Pair<Float, Float> {
+    if (!isJustified || lineIdx < 0 || lineIdx >= lr.lineCount - 1) return rawLeft to rawRight
+    val rawLineEnd = lr.getLineEnd(lineIdx, visibleEnd = false)
+    if (rawLineEnd <= 0 || rawLineEnd > text.length || text[rawLineEnd - 1] == '\n') {
+        return rawLeft to rawRight
+    }
+    val lineStart = lr.getLineStart(lineIdx)
+    val visEnd = lr.getLineEnd(lineIdx, visibleEnd = true)
+    var lastVisChar = (visEnd - 1).coerceIn(lineStart, text.lastIndex)
+    while (lastVisChar > lineStart && text[lastVisChar] == ' ') lastVisChar--
+    if (lastVisChar <= lineStart) return rawLeft to rawRight
+
+    var totalSpaces = 0
+    var spacesBeforeStart = 0
+    var spacesBeforeEnd = 0
+    for (i in lineStart..lastVisChar) {
+        if (text[i] == ' ') {
+            totalSpaces++
+            if (i < startChar) spacesBeforeStart++
+            if (i < endCharInclusive) spacesBeforeEnd++
+        }
+    }
+    if (totalSpaces <= 0) return rawLeft to rawRight
+
+    val unjustifiedLineRight = lr.getBoundingBox(lastVisChar).right
+    return computeJustifiedHorizontalShift(
+        rawLeft = rawLeft,
+        rawRight = rawRight,
+        unjustifiedLineRight = unjustifiedLineRight,
+        layoutWidth = layoutWidth,
+        totalSpacesOnLine = totalSpaces,
+        spacesBeforeStart = spacesBeforeStart,
+        spacesBeforeEnd = spacesBeforeEnd
+    )
+}
+
+private fun resolveOffsetForTap(
+    lr: TextLayoutResult,
+    text: String,
+    tapOffset: Offset,
+    isJustified: Boolean
+): Int {
+    if (!isJustified || text.isEmpty() || lr.lineCount <= 1) {
+        return lr.getOffsetForPosition(tapOffset)
+    }
+    val lineIdx = lr.getLineForVerticalPosition(tapOffset.y).coerceIn(0, lr.lineCount - 1)
+    if (lineIdx >= lr.lineCount - 1) return lr.getOffsetForPosition(tapOffset)
+    val rawLineEnd = lr.getLineEnd(lineIdx, visibleEnd = false)
+    if (rawLineEnd <= 0 || rawLineEnd > text.length || text[rawLineEnd - 1] == '\n') {
+        return lr.getOffsetForPosition(tapOffset)
+    }
+    val lineStart = lr.getLineStart(lineIdx)
+    val visEnd = lr.getLineEnd(lineIdx, visibleEnd = true)
+    var lastVisChar = (visEnd - 1).coerceIn(lineStart, text.lastIndex)
+    while (lastVisChar > lineStart && text[lastVisChar] == ' ') lastVisChar--
+    if (lastVisChar <= lineStart) return lr.getOffsetForPosition(tapOffset)
+
+    var totalSpaces = 0
+    for (i in lineStart..lastVisChar) {
+        if (text[i] == ' ') totalSpaces++
+    }
+    if (totalSpaces <= 0) return lr.getOffsetForPosition(tapOffset)
+
+    val layoutWidth = lr.size.width.toFloat()
+    val slack = (layoutWidth - lr.getBoundingBox(lastVisChar).right).coerceAtLeast(0f)
+    if (slack < 0.5f) return lr.getOffsetForPosition(tapOffset)
+
+    val extraPerSpace = slack / totalSpaces.toFloat()
+    var spacesSoFar = 0
+    var bestIdx = lineStart
+    var bestDist = Float.MAX_VALUE
+    for (i in lineStart..lastVisChar) {
+        val box = lr.getBoundingBox(i)
+        val shift = spacesSoFar * extraPerSpace
+        val left = box.left + shift
+        val right = box.right + shift + if (text[i] == ' ') extraPerSpace else 0f
+        if (tapOffset.x in left..right) return i
+        val mid = (left + right) * 0.5f
+        val d = kotlin.math.abs(tapOffset.x - mid)
+        if (d < bestDist) {
+            bestDist = d
+            bestIdx = i
+        }
+        if (text[i] == ' ') spacesSoFar++
+    }
+    return bestIdx
 }

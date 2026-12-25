@@ -427,6 +427,16 @@ abstract class BookPhoneDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9
                     )
+                    .addCallback(object : Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            runCatching {
+                                db.execSQL("PRAGMA synchronous = NORMAL")
+                                db.execSQL("PRAGMA temp_store = MEMORY")
+                                db.execSQL("PRAGMA cache_size = -16000")
+                            }
+                        }
+                    })
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

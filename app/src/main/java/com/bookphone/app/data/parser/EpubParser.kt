@@ -1,5 +1,6 @@
 package com.bookphone.app.data.parser
 
+import com.bookphone.app.data.search.FullTextChunk
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -14,6 +15,16 @@ import java.util.Locale
 import java.util.zip.ZipFile
 
 object EpubParser {
+
+    private val parserFactory: XmlPullParserFactory? by lazy {
+        try {
+            XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    private val fullPathRegex = Regex("full-path\\s*=\\s*[\"']([^\"']+)[\"']")
+    private val yearRegex = Regex("\\b(1[5-9]\\d{2}|20\\d{2})\\b")
 
     private data class OpfManifestItem(
         val id: String,
@@ -50,7 +61,7 @@ object EpubParser {
             val authorRaw = opf?.author?.takeIf { it.isNotBlank() } ?: fbAuthor ?: ""
             val series = MetadataNormalizer.normalizeSeries(opf?.seriesName ?: fbSeries.first)
             val seriesIdx = opf?.seriesIndex ?: fbSeries.second
-            val annotation = opf?.description?.let { Jsoup.parse(it).text() }?.trim()?.take(2000) ?: ""
+            val annotation = opf?.description?.let { FastTextExtractor.stripMarkupFast(it, 2000) }?.trim() ?: ""
             val lang = MetadataNormalizer.detectLanguage(opf?.language, "$title $annotation")
             val genres = opf?.subjects
                 ?.map { it.trim() }
@@ -73,6 +84,85 @@ object EpubParser {
                 publicationYear = opf?.publicationYear,
                 openingSnippet = openingSnippet
             )
+        }
+    }
+
+    /**
+     * Zero-DOM, zero-image streaming chapter text extractor for Full-Text Search (FTS5).
+     * Avoids Jsoup DOM trees and never decompresses embedded images from the EPUB archive.
+     */
+    fun extractChaptersTextFast(file: File, maxChunkChars: Int = 1400): List<FullTextChunk> {
+        return ZipFile(file).use { zip ->
+            val opf = parseOpf(zip) ?: return emptyList()
+            val tocTitles = parseTocTitlesFast(zip, opf)
+            val allChunks = mutableListOf<FullTextChunk>()
+            var chapterIdx = 0
+
+            for (idRef in opf.spineIds) {
+                val item = opf.manifest[idRef] ?: continue
+                val resolvedPath = resolveZipPath(opf.opfDir, item.href)
+                val htmlBytes = readZipEntryBytes(zip, resolvedPath) ?: continue
+                if (htmlBytes.isEmpty()) continue
+                val html = String(htmlBytes, Charsets.UTF_8)
+                val normalizedHref = item.href.substringBefore('#').lowercase(Locale.ROOT)
+                val fallbackTitle = tocTitles[normalizedHref] ?: "Chapter ${chapterIdx + 1}"
+                val (detectedHeading, chunks) = FastTextExtractor.extractHtmlChunksFast(
+                    html = html,
+                    chapterIndex = chapterIdx,
+                    chapterTitle = fallbackTitle,
+                    maxChunkChars = maxChunkChars
+                )
+                if (chunks.isNotEmpty()) {
+                    val resolvedTitle = tocTitles[normalizedHref] ?: detectedHeading ?: fallbackTitle
+                    if (resolvedTitle != fallbackTitle) {
+                        for (c in chunks) {
+                            allChunks.add(c.copy(chapterTitle = resolvedTitle))
+                        }
+                    } else {
+                        allChunks.addAll(chunks)
+                    }
+                    chapterIdx++
+                }
+            }
+            allChunks
+        }
+    }
+
+    /**
+     * Ultra-fast lexical sampler for the i+1 Vocabulary Compass:
+     * Reads ONLY 3 substantive spine entries (at start, middle, 3/4), reading at most 18 KB per entry,
+     * with zero Jsoup DOM construction and zero image decompression!
+     */
+    fun extractLexicalSampleFast(file: File, targetChars: Int = 13_500): String {
+        return ZipFile(file).use { zip ->
+            val opf = parseOpf(zip) ?: return ""
+            val substantivePaths = opf.spineIds.mapNotNull { idRef ->
+                val item = opf.manifest[idRef] ?: return@mapNotNull null
+                val path = resolveZipPath(opf.opfDir, item.href)
+                val entry = findZipEntry(zip, path) ?: return@mapNotNull null
+                if (entry.size in 0L..900L) null else entry
+            }.ifEmpty {
+                opf.spineIds.mapNotNull { idRef ->
+                    val item = opf.manifest[idRef] ?: return@mapNotNull null
+                    findZipEntry(zip, resolveZipPath(opf.opfDir, item.href))
+                }
+            }
+            if (substantivePaths.isEmpty()) return ""
+            val n = substantivePaths.size
+            val picked = linkedSetOf(0, n / 2, (n * 3) / 4).filter { it in 0 until n }
+            val perSlice = (targetChars / picked.size.coerceAtLeast(1)).coerceAtLeast(3500)
+            val sb = StringBuilder(targetChars + 512)
+            for (idx in picked) {
+                val entry = substantivePaths[idx]
+                val bytes = readZipEntryPrefix(zip, entry, 20 * 1024)
+                if (bytes.isEmpty()) continue
+                val clean = FastTextExtractor.stripMarkupFast(String(bytes, Charsets.UTF_8), perSlice)
+                if (clean.length >= 60) {
+                    sb.append(clean).append('\n')
+                }
+                if (sb.length >= targetChars) break
+            }
+            sb.toString()
         }
     }
 
@@ -166,7 +256,8 @@ object EpubParser {
         val opfDir = opfPath.substringBeforeLast('/', "")
 
         val parser = try {
-            XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
+            parserFactory?.newPullParser()
+                ?: Class.forName("org.kxml2.io.KXmlParser").getDeclaredConstructor().newInstance() as XmlPullParser
         } catch (_: Throwable) {
             Class.forName("org.kxml2.io.KXmlParser").getDeclaredConstructor().newInstance() as XmlPullParser
         }
@@ -246,7 +337,7 @@ object EpubParser {
                                 "description" -> if (description == null) description = value
                                 "subject" -> subjects.add(value)
                                 "date" -> if (publicationYear == null) {
-                                    publicationYear = Regex("\\b(1[5-9]\\d{2}|20\\d{2})\\b")
+                                    publicationYear = yearRegex
                                         .find(value)?.groupValues?.getOrNull(1)?.toIntOrNull()
                                 }
                                 "meta" -> {
@@ -308,7 +399,7 @@ object EpubParser {
         zip.getEntry("META-INF/container.xml")?.let { entry ->
             try {
                 val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
-                val match = Regex("full-path\\s*=\\s*[\"']([^\"']+)[\"']").find(xml)
+                val match = fullPathRegex.find(xml)
                 val path = match?.groupValues?.getOrNull(1)
                 if (!path.isNullOrBlank() && zip.getEntry(path) != null) return path
             } catch (_: Throwable) {
@@ -529,8 +620,55 @@ object EpubParser {
         return out.toString() to mapped
     }
 
-    private fun readZipEntryBytes(zip: ZipFile, path: String): ByteArray? {
-        val entry = zip.getEntry(path)
+    private fun parseTocTitlesFast(zip: ZipFile, opf: OpfData): Map<String, String> {
+        val map = HashMap<String, String>()
+        val ncxItem = opf.ncxId?.let { opf.manifest[it] }
+            ?: opf.manifest.values.firstOrNull { it.mediaType.contains("dtbncx") || it.href.endsWith(".ncx", true) }
+        if (ncxItem != null) {
+            val entry = findZipEntry(zip, resolveZipPath(opf.opfDir, ncxItem.href))
+            if (entry != null) {
+                try {
+                    val parser = parserFactory?.newPullParser()
+                        ?: Class.forName("org.kxml2.io.KXmlParser").getDeclaredConstructor().newInstance() as XmlPullParser
+                    zip.getInputStream(entry).use { ins ->
+                        parser.setInput(InputStreamReader(ins, Charsets.UTF_8))
+                        var inNavLabel = false
+                        var inText = false
+                        var curLabel = ""
+                        var event = parser.eventType
+                        while (event != XmlPullParser.END_DOCUMENT) {
+                            when (event) {
+                                XmlPullParser.START_TAG -> when (localName(parser.name)) {
+                                    "navlabel" -> { inNavLabel = true; curLabel = "" }
+                                    "text" -> if (inNavLabel) inText = true
+                                    "content" -> {
+                                        val src = decodeHref(parser.getAttributeValue(null, "src") ?: "")
+                                            .substringBefore('#').lowercase(Locale.ROOT)
+                                        if (src.isNotEmpty() && curLabel.isNotBlank() && !map.containsKey(src)) {
+                                            map[src] = curLabel.trim()
+                                        }
+                                    }
+                                }
+                                XmlPullParser.TEXT -> if (inText) {
+                                    curLabel += parser.text.orEmpty()
+                                }
+                                XmlPullParser.END_TAG -> when (localName(parser.name)) {
+                                    "text" -> inText = false
+                                    "navlabel" -> inNavLabel = false
+                                }
+                            }
+                            event = parser.next()
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return map
+    }
+
+    private fun findZipEntry(zip: ZipFile, path: String): java.util.zip.ZipEntry? {
+        return zip.getEntry(path)
             ?: zip.getEntry(path.removePrefix("/"))
             ?: run {
                 val lower = path.lowercase(Locale.ROOT)
@@ -545,7 +683,23 @@ object EpubParser {
                 }
                 found
             }
-            ?: return null
+    }
+
+    private fun readZipEntryPrefix(zip: ZipFile, entry: java.util.zip.ZipEntry, maxBytes: Int): ByteArray {
+        val out = ByteArray(maxBytes)
+        var total = 0
+        zip.getInputStream(entry).use { ins ->
+            while (total < maxBytes) {
+                val n = ins.read(out, total, maxBytes - total)
+                if (n <= 0) break
+                total += n
+            }
+        }
+        return if (total == maxBytes) out else out.copyOf(total)
+    }
+
+    private fun readZipEntryBytes(zip: ZipFile, path: String): ByteArray? {
+        val entry = findZipEntry(zip, path) ?: return null
         return zip.getInputStream(entry).use(InputStream::readBytes)
     }
 
@@ -577,14 +731,11 @@ object EpubParser {
             for (idRef in opf.spineIds.take(3)) {
                 val item = opf.manifest[idRef] ?: continue
                 val path = resolveZipPath(opf.opfDir, item.href)
-                val bytes = readZipEntryBytes(zip, path) ?: continue
-                val doc = Jsoup.parse(String(bytes, Charsets.UTF_8))
-                val paras = doc.select("p")
-                    .map { it.text().trim() }
-                    .filter { it.length >= 25 }
-                    .take(3)
-                val joined = paras.joinToString(" ").trim()
-                if (joined.length >= 60) return joined.take(360)
+                val entry = findZipEntry(zip, path) ?: continue
+                val bytes = readZipEntryPrefix(zip, entry, 12 * 1024)
+                if (bytes.isEmpty()) continue
+                val text = FastTextExtractor.stripMarkupFast(String(bytes, Charsets.UTF_8), 420)
+                if (text.length >= 60) return text.take(360)
             }
             ""
         } catch (_: Throwable) {

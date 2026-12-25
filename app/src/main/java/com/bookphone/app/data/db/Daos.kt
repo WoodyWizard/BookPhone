@@ -32,6 +32,9 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE id = :bookId")
     suspend fun getBookById(bookId: Long): BookEntity?
 
+    @Query("SELECT * FROM books WHERE id IN (:ids)")
+    suspend fun getBooksByIds(ids: List<Long>): List<BookEntity>
+
     @Query("SELECT COUNT(*) FROM books")
     fun observeTotalBookCount(): Flow<Int>
 
@@ -197,6 +200,9 @@ interface BookDao {
 
     @Update
     suspend fun updateBook(book: BookEntity)
+
+    @Update
+    suspend fun updateBooks(books: List<BookEntity>)
 
     @Query("DELETE FROM books WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)

@@ -13,19 +13,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class FullTextChunk(
     val chapterIndex: Int,
@@ -52,8 +50,14 @@ data class FullTextIndexProgress(
     val engineName: String = "FTS5"
 )
 
+private data class IndexedBookMeta(
+    val fileSig: String,
+    val minRowId: Long,
+    val maxRowId: Long
+)
+
 private class FullTextIndexDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "bookphone_fts.db", null, 1) {
+    SQLiteOpenHelper(context, "bookphone_fts.db", null, 2) {
 
     @Volatile
     var isFts5: Boolean = true
@@ -71,7 +75,9 @@ private class FullTextIndexDbHelper(context: Context) :
                 book_id INTEGER PRIMARY KEY,
                 file_sig TEXT NOT NULL,
                 chunk_count INTEGER NOT NULL,
-                indexed_at INTEGER NOT NULL
+                indexed_at INTEGER NOT NULL,
+                min_rowid INTEGER NOT NULL DEFAULT 0,
+                max_rowid INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -126,6 +132,8 @@ private class FullTextIndexDbHelper(context: Context) :
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         runCatching {
+            db.execSQL("PRAGMA temp_store = MEMORY")
+            db.execSQL("PRAGMA cache_size = -16000")
             db.rawQuery("SELECT v FROM fts_meta WHERE k = 'engine' LIMIT 1", null).use { c ->
                 if (c.moveToFirst()) {
                     isFts5 = c.getString(0).equals("FTS5", ignoreCase = true)
@@ -135,6 +143,11 @@ private class FullTextIndexDbHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE indexed_books ADD COLUMN min_rowid INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE indexed_books ADD COLUMN max_rowid INTEGER NOT NULL DEFAULT 0") }
+            return
+        }
         db.execSQL("DROP TABLE IF EXISTS chunks_fts")
         db.execSQL("DROP TABLE IF EXISTS indexed_books")
         db.execSQL("DROP TABLE IF EXISTS fts_meta")
@@ -180,22 +193,22 @@ class FullTextSearchEngine(
                     clearIndexSync()
                 }
                 val indexable = books.filter { it.format != BookFormat.PDF }
-                val existingSigs = readIndexedSignaturesSync()
+                val existingMeta = readIndexedMetaSync()
                 val pending = indexable.filter { b ->
                     val sig = "${b.fileSize}:${b.lastModified}"
-                    existingSigs[b.id] != sig
+                    existingMeta[b.id]?.fileSig != sig
                 }
 
-                // Prune deleted books
-                val validIds = indexable.map { it.id }.toSet()
-                val staleIds = existingSigs.keys.filter { it !in validIds }
-                if (staleIds.isNotEmpty()) {
+                // Prune deleted books using O(log N) rowid range when tracked!
+                val validIds = indexable.mapTo(HashSet(indexable.size)) { it.id }
+                val staleEntries = existingMeta.entries.filter { it.key !in validIds }
+                if (staleEntries.isNotEmpty()) {
                     synchronized(writeLock) {
                         val db = dbHelper.writableDatabase
                         db.beginTransaction()
                         try {
-                            for (sid in staleIds) {
-                                db.delete("chunks_fts", "book_id = ?", arrayOf(sid.toString()))
+                            for ((sid, meta) in staleEntries) {
+                                deleteChunksForBookFast(db, sid, meta)
                                 db.delete("indexed_books", "book_id = ?", arrayOf(sid.toString()))
                             }
                             db.setTransactionSuccessful()
@@ -218,71 +231,141 @@ class FullTextSearchEngine(
                 }
 
                 val alreadyDone = (indexable.size - pending.size).coerceAtLeast(0)
+                val initialChunks = readStatsSync().second
                 val doneCounter = AtomicInteger(alreadyDone)
+                val chunkCounter = AtomicInteger(initialChunks)
                 val engineLabel = if (dbHelper.isFts5) "FTS5" else "FTS4"
 
                 _progress.value = FullTextIndexProgress(
                     isIndexing = true,
                     indexedBooks = alreadyDone,
                     totalBooks = indexable.size,
-                    totalChunks = readStatsSync().second,
+                    totalChunks = initialChunks,
                     currentTitle = pending.first().title,
                     engineName = engineLabel
                 )
 
-                val sem = Semaphore(3)
-                for (batch in pending.chunked(12)) {
-                    coroutineContext.ensureActive()
-                    val parsedBatch = coroutineScope {
-                        batch.map { book ->
-                            async(Dispatchers.IO) {
-                                sem.withPermit {
-                                    val chunks = extractBookChunksSafe(book)
-                                    book to chunks
-                                }
-                            }
-                        }.awaitAll()
-                    }
+                val db = dbHelper.writableDatabase
+                configureBulkIngestPragmas(db, enable = true)
+                try {
+                    val parserWorkers = Runtime.getRuntime().availableProcessors().coerceIn(4, 10)
+                    val channel = Channel<Pair<BookEntity, List<FullTextChunk>>>(capacity = 24)
+                    val workCursor = AtomicInteger(0)
+                    val lastProgressEmitAt = AtomicLong(0L)
 
-                    synchronized(writeLock) {
-                        val db = dbHelper.writableDatabase
-                        db.beginTransaction()
-                        try {
-                            val insertStmt = db.compileStatement(
-                                "INSERT INTO chunks_fts(book_id, chapter_index, char_offset, chapter_title, body) VALUES (?, ?, ?, ?, ?)"
-                            )
-                            for ((book, chunks) in parsedBatch) {
-                                db.delete("chunks_fts", "book_id = ?", arrayOf(book.id.toString()))
-                                for (c in chunks) {
-                                    insertStmt.clearBindings()
-                                    insertStmt.bindLong(1, book.id)
-                                    insertStmt.bindLong(2, c.chapterIndex.toLong())
-                                    insertStmt.bindLong(3, c.charOffset.toLong())
-                                    insertStmt.bindString(4, c.chapterTitle)
-                                    insertStmt.bindString(5, c.text)
-                                    insertStmt.executeInsert()
+                    coroutineScope {
+                        // Producer pool: N parallel zero-DOM parsers stream extracted chunks nonstop (no batch barriers!)
+                        val producers = launch(Dispatchers.IO) {
+                            try {
+                                coroutineScope {
+                                    repeat(parserWorkers) {
+                                        launch(Dispatchers.IO) {
+                                            while (true) {
+                                                coroutineContext.ensureActive()
+                                                val idx = workCursor.getAndIncrement()
+                                                if (idx >= pending.size) break
+                                                val book = pending[idx]
+                                                val chunks = extractBookChunksSafe(book)
+                                                channel.send(book to chunks)
+                                            }
+                                        }
+                                    }
                                 }
-                                val cv = ContentValues().apply {
-                                    put("book_id", book.id)
-                                    put("file_sig", "${book.fileSize}:${book.lastModified}")
-                                    put("chunk_count", chunks.size)
-                                    put("indexed_at", System.currentTimeMillis())
-                                }
-                                db.insertWithOnConflict("indexed_books", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-                                val processed = doneCounter.incrementAndGet()
-                                _progress.value = _progress.value.copy(
-                                    isIndexing = true,
-                                    indexedBooks = processed,
-                                    totalBooks = indexable.size,
-                                    currentTitle = book.title
-                                )
+                            } finally {
+                                channel.close()
                             }
-                            insertStmt.close()
-                            db.setTransactionSuccessful()
-                        } finally {
-                            db.endTransaction()
                         }
+
+                        // Consumer writer: 100% overlapped SQLite writer committing every 40 books or 2,500 chunks
+                        val consumer = launch(Dispatchers.IO) {
+                            val pendingWrite = ArrayList<Pair<BookEntity, List<FullTextChunk>>>(44)
+                            var bufferedChunks = 0
+
+                            fun flushWriteBatch() {
+                                if (pendingWrite.isEmpty()) return
+                                synchronized(writeLock) {
+                                    db.beginTransaction()
+                                    val insertChunkStmt = db.compileStatement(
+                                        "INSERT INTO chunks_fts(book_id, chapter_index, char_offset, chapter_title, body) VALUES (?, ?, ?, ?, ?)"
+                                    )
+                                    val upsertBookStmt = db.compileStatement(
+                                        "INSERT OR REPLACE INTO indexed_books(book_id, file_sig, chunk_count, indexed_at, min_rowid, max_rowid) VALUES (?, ?, ?, ?, ?, ?)"
+                                    )
+                                    try {
+                                        val nowTs = System.currentTimeMillis()
+                                        var lastTitle = ""
+                                        for ((book, chunks) in pendingWrite) {
+                                            // CRITICAL O(N^2) -> O(N) FIX: NEVER scan-delete brand-new books!
+                                            val prevMeta = existingMeta[book.id]
+                                            if (prevMeta != null) {
+                                                deleteChunksForBookFast(db, book.id, prevMeta)
+                                            }
+                                            var minRowId = 0L
+                                            var maxRowId = 0L
+                                            for (c in chunks) {
+                                                insertChunkStmt.clearBindings()
+                                                insertChunkStmt.bindLong(1, book.id)
+                                                insertChunkStmt.bindLong(2, c.chapterIndex.toLong())
+                                                insertChunkStmt.bindLong(3, c.charOffset.toLong())
+                                                insertChunkStmt.bindString(4, c.chapterTitle)
+                                                insertChunkStmt.bindString(5, c.text)
+                                                val rowId = insertChunkStmt.executeInsert()
+                                                if (rowId > 0L) {
+                                                    if (minRowId == 0L) minRowId = rowId
+                                                    maxRowId = rowId
+                                                }
+                                            }
+                                            upsertBookStmt.clearBindings()
+                                            upsertBookStmt.bindLong(1, book.id)
+                                            upsertBookStmt.bindString(2, "${book.fileSize}:${book.lastModified}")
+                                            upsertBookStmt.bindLong(3, chunks.size.toLong())
+                                            upsertBookStmt.bindLong(4, nowTs)
+                                            upsertBookStmt.bindLong(5, minRowId)
+                                            upsertBookStmt.bindLong(6, maxRowId)
+                                            upsertBookStmt.executeInsert()
+
+                                            doneCounter.incrementAndGet()
+                                            chunkCounter.addAndGet(chunks.size)
+                                            lastTitle = book.title
+                                        }
+                                        db.setTransactionSuccessful()
+                                        val now = System.currentTimeMillis()
+                                        val prevEmit = lastProgressEmitAt.get()
+                                        val processed = doneCounter.get()
+                                        if (processed == indexable.size || (now - prevEmit >= 160L && lastProgressEmitAt.compareAndSet(prevEmit, now))) {
+                                            _progress.value = _progress.value.copy(
+                                                isIndexing = true,
+                                                indexedBooks = processed,
+                                                totalBooks = indexable.size,
+                                                totalChunks = chunkCounter.get(),
+                                                currentTitle = lastTitle
+                                            )
+                                        }
+                                    } finally {
+                                        insertChunkStmt.close()
+                                        upsertBookStmt.close()
+                                        db.endTransaction()
+                                    }
+                                }
+                                pendingWrite.clear()
+                                bufferedChunks = 0
+                            }
+
+                            for (item in channel) {
+                                pendingWrite.add(item)
+                                bufferedChunks += item.second.size
+                                if (pendingWrite.size >= 40 || bufferedChunks >= 2500) {
+                                    flushWriteBatch()
+                                }
+                            }
+                            flushWriteBatch()
+                        }
+
+                        producers.join()
+                        consumer.join()
                     }
+                } finally {
+                    configureBulkIngestPragmas(db, enable = false)
                 }
 
                 val (finalBooks, finalChunks) = readStatsSync()
@@ -367,23 +450,56 @@ class FullTextSearchEngine(
 
     private suspend fun extractBookChunksSafe(book: BookEntity): List<FullTextChunk> {
         return try {
-            val doc = BookLoader.loadDocument(context, book)
-            val allChunks = mutableListOf<FullTextChunk>()
-            for (ch in doc.chapters) {
-                allChunks.addAll(chunkChapterBlocks(ch))
-            }
-            allChunks
+            BookLoader.extractChaptersTextFast(context, book, maxChunkChars = 1400)
         } catch (_: Throwable) {
             emptyList()
         }
     }
 
-    private fun readIndexedSignaturesSync(): Map<Long, String> {
-        val map = HashMap<Long, String>()
+    private fun deleteChunksForBookFast(db: SQLiteDatabase, bookId: Long, meta: IndexedBookMeta) {
+        if (meta.minRowId > 0L && meta.maxRowId >= meta.minRowId) {
+            db.delete(
+                "chunks_fts",
+                "rowid BETWEEN ? AND ? AND book_id = ?",
+                arrayOf(meta.minRowId.toString(), meta.maxRowId.toString(), bookId.toString())
+            )
+        } else {
+            db.delete("chunks_fts", "book_id = ?", arrayOf(bookId.toString()))
+        }
+    }
+
+    private fun configureBulkIngestPragmas(db: SQLiteDatabase, enable: Boolean) {
+        synchronized(writeLock) {
+            runCatching {
+                if (enable) {
+                    db.execSQL("PRAGMA synchronous = OFF")
+                    db.execSQL("PRAGMA temp_store = MEMORY")
+                    db.execSQL("PRAGMA cache_size = -32000")
+                    db.execSQL("PRAGMA mmap_size = 134217728")
+                    if (dbHelper.isFts5) {
+                        db.execSQL("INSERT INTO chunks_fts(chunks_fts, rank) VALUES('automerge', 8)")
+                    }
+                } else {
+                    db.execSQL("PRAGMA synchronous = NORMAL")
+                    db.execSQL("PRAGMA cache_size = -16000")
+                }
+            }
+        }
+    }
+
+    private fun readIndexedMetaSync(): Map<Long, IndexedBookMeta> {
+        val map = HashMap<Long, IndexedBookMeta>()
         runCatching {
-            dbHelper.readableDatabase.rawQuery("SELECT book_id, file_sig FROM indexed_books", null).use { c ->
+            dbHelper.readableDatabase.rawQuery(
+                "SELECT book_id, file_sig, min_rowid, max_rowid FROM indexed_books",
+                null
+            ).use { c ->
                 while (c.moveToNext()) {
-                    map[c.getLong(0)] = c.getString(1).orEmpty()
+                    map[c.getLong(0)] = IndexedBookMeta(
+                        fileSig = c.getString(1).orEmpty(),
+                        minRowId = c.getLong(2),
+                        maxRowId = c.getLong(3)
+                    )
                 }
             }
         }

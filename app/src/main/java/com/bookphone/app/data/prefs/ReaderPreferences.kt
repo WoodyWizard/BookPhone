@@ -28,7 +28,7 @@ enum class AppThemeMode(val displayName: String) {
 enum class WordTierHighlightMode(val label: String) {
     OFF("Off"),
     UNDERLINE("Underline"),
-    UNDERLINE_TINT("Tint")
+    UNDERLINE_TINT("Wash")
 }
 
 data class DailyReadingStats(
@@ -68,7 +68,7 @@ data class ReaderSettings(
     val syncFolderName: String = "",
     val lastSyncAt: Long = 0L,
     // v3.0 RPG Word Lookup Tiers, Semantic Character Highlighting & Optional Chapter Cards
-    val wordTierMode: WordTierHighlightMode = WordTierHighlightMode.UNDERLINE,
+    val wordTierMode: WordTierHighlightMode = WordTierHighlightMode.UNDERLINE_TINT,
     val highlightCharacterNames: Boolean = true,
     val showChapterIntroCard: Boolean = false,
     val showChapterDebriefCard: Boolean = false
@@ -167,9 +167,9 @@ class ReaderPreferences(context: Context) {
         val lastDark = prefs.getString("last_dark_reader_theme", ReaderThemeMode.NIGHT_SLATE.name)
             ?.let { runCatching { ReaderThemeMode.valueOf(it) }.getOrNull() }
             ?: ReaderThemeMode.NIGHT_SLATE
-        val wordTierMode = prefs.getString("word_tier_mode", WordTierHighlightMode.UNDERLINE.name)
+        val wordTierMode = prefs.getString("word_tier_mode", WordTierHighlightMode.UNDERLINE_TINT.name)
             ?.let { runCatching { WordTierHighlightMode.valueOf(it) }.getOrNull() }
-            ?: WordTierHighlightMode.UNDERLINE
+            ?: WordTierHighlightMode.UNDERLINE_TINT
 
         return ReaderSettings(
             readerTheme = theme,

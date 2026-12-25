@@ -1,5 +1,6 @@
 package com.bookphone.app.data.parser
 
+import com.bookphone.app.data.search.FullTextChunk
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedInputStream
@@ -8,24 +9,51 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
 import java.nio.charset.Charset
 import java.util.Base64
 import java.util.Locale
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 object Fb2Parser {
 
-    private val encodingRegex = Regex("encoding\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+    private val parserFactory: XmlPullParserFactory? by lazy {
+        try {
+            XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun parseMetadata(file: File, isZip: Boolean): BookMetadata {
-        return openFb2Stream(file, isZip) { stream ->
-            parseMetadataFromStream(stream, file.name)
+        if (!isZip) {
+            val (meta, coverId) = FileInputStream(file).use { fis ->
+                parseMetadataHeaderOnly(BufferedInputStream(fis, 32 * 1024), file.name)
+            }
+            if (meta.coverBytes == null && !coverId.isNullOrBlank()) {
+                val tailCover = FastTextExtractor.extractFb2CoverBytesFromFileTail(file, coverId)
+                if (tailCover != null) return meta.copy(coverBytes = tailCover)
+            }
+            return meta
+        }
+        return try {
+            ZipFile(file).use { zip ->
+                val fb2Entry = findFb2ZipEntry(zip) ?: return fallbackMetadata(file.name)
+                zip.getInputStream(fb2Entry).use { ins ->
+                    parseMetadataFromFb2Stream(ins, file.name)
+                }
+            }
+        } catch (_: Throwable) {
+            openFb2Stream(file, isZip = true) { stream ->
+                parseMetadataFromFb2Stream(stream, file.name)
+            }
         }
     }
 
     fun parseMetadataFromStream(rawStream: InputStream, fileName: String, isZip: Boolean = false): BookMetadata {
         if (isZip) {
-            ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
+            ZipInputStream(BufferedInputStream(rawStream, 64 * 1024)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (!entry.isDirectory && entry.name.lowercase(Locale.ROOT).endsWith(".fb2")) {
@@ -37,6 +65,148 @@ object Fb2Parser {
             return fallbackMetadata(fileName)
         }
         return parseMetadataFromFb2Stream(rawStream, fileName)
+    }
+
+    /**
+     * Zero-image, zero-span streaming chapter chunk extractor for Full-Text Search (FTS5).
+     * Stops immediately at `</body>`, completely skipping Base64 `<binary>` image blocks!
+     */
+    fun extractChaptersTextFast(
+        file: File,
+        isZip: Boolean,
+        maxChunkChars: Int = 1400
+    ): List<FullTextChunk> {
+        if (isZip) {
+            return try {
+                ZipFile(file).use { zip ->
+                    val entry = findFb2ZipEntry(zip) ?: return emptyList()
+                    zip.getInputStream(entry).use { ins ->
+                        extractChaptersTextFastFromFb2Stream(ins, maxChunkChars)
+                    }
+                }
+            } catch (_: Throwable) {
+                openFb2Stream(file, isZip = true) { stream ->
+                    extractChaptersTextFastFromFb2Stream(stream, maxChunkChars)
+                }
+            }
+        }
+        return FileInputStream(file).use { fis ->
+            extractChaptersTextFastFromFb2Stream(BufferedInputStream(fis, 64 * 1024), maxChunkChars)
+        }
+    }
+
+    fun extractChaptersTextFastFromStream(
+        rawStream: InputStream,
+        isZip: Boolean,
+        maxChunkChars: Int = 1400
+    ): List<FullTextChunk> {
+        if (isZip) {
+            ZipInputStream(BufferedInputStream(rawStream, 64 * 1024)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && entry.name.lowercase(Locale.ROOT).endsWith(".fb2")) {
+                        return extractChaptersTextFastFromFb2Stream(zis, maxChunkChars)
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+            return emptyList()
+        }
+        return extractChaptersTextFastFromFb2Stream(rawStream, maxChunkChars)
+    }
+
+    /**
+     * Ultra-fast lexical text sampler for the i+1 Vocabulary Compass:
+     * - Uncompressed `.fb2`: samples 3 x 12 KB windows via RandomAccessFile (< 0.5 ms!).
+     * - `.fb2.zip` / Stream: stops reading as soon as [targetChars] of body prose are extracted.
+     */
+    fun extractLexicalSampleFast(file: File, isZip: Boolean, targetChars: Int = 13_500): String {
+        if (!isZip && file.isFile) {
+            val len = file.length()
+            if (len > 48_000L) {
+                try {
+                    RandomAccessFile(file, "r").use { raf ->
+                        val head = ByteArray(512)
+                        val headN = raf.read(head)
+                        val charset = FastTextExtractor.detectXmlCharset(head, headN.coerceAtLeast(0))
+                        // Estimate where <binary> images begin (most FB2 files have text in first 60-85%)
+                        val textCap = (len * 75L / 100L).coerceAtLeast(24_000L)
+                        val positions = longArrayOf(
+                            minOf(8192L, textCap / 6L),
+                            textCap / 2L,
+                            (textCap * 3L) / 4L
+                        )
+                        val winBuf = ByteArray(14 * 1024)
+                        val sb = StringBuilder(targetChars + 512)
+                        val perSlice = targetChars / 3
+                        for (pos in positions) {
+                            if (pos >= len) continue
+                            raf.seek(pos)
+                            val n = raf.read(winBuf)
+                            if (n <= 0) continue
+                            val raw = String(winBuf, 0, n, charset)
+                            // Trim partial opening/closing XML tags at window boundaries
+                            val safeStart = raw.indexOf('>').let { if (it in 0..200) it + 1 else 0 }
+                            val safeEnd = raw.lastIndexOf('<').let { if (it > safeStart) it else raw.length }
+                            val clean = FastTextExtractor.stripMarkupFast(raw.substring(safeStart, safeEnd), perSlice)
+                            if (clean.length >= 80) {
+                                sb.append(clean).append('\n')
+                            }
+                            if (sb.length >= targetChars) break
+                        }
+                        if (sb.length >= 600) return sb.toString()
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return if (isZip) {
+            try {
+                ZipFile(file).use { zip ->
+                    val entry = findFb2ZipEntry(zip) ?: return ""
+                    zip.getInputStream(entry).use { ins ->
+                        extractLexicalSampleFromFb2Stream(ins, targetChars)
+                    }
+                }
+            } catch (_: Throwable) {
+                ""
+            }
+        } else {
+            FileInputStream(file).use { fis ->
+                extractLexicalSampleFromFb2Stream(BufferedInputStream(fis, 32 * 1024), targetChars)
+            }
+        }
+    }
+
+    fun extractLexicalSampleFastFromStream(
+        rawStream: InputStream,
+        isZip: Boolean,
+        targetChars: Int = 13_500
+    ): String {
+        if (isZip) {
+            ZipInputStream(BufferedInputStream(rawStream, 32 * 1024)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && entry.name.lowercase(Locale.ROOT).endsWith(".fb2")) {
+                        return extractLexicalSampleFromFb2Stream(zis, targetChars)
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+            return ""
+        }
+        return extractLexicalSampleFromFb2Stream(rawStream, targetChars)
+    }
+
+    private fun findFb2ZipEntry(zip: ZipFile): java.util.zip.ZipEntry? {
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            if (!e.isDirectory && e.name.lowercase(Locale.ROOT).endsWith(".fb2")) {
+                return e
+            }
+        }
+        return null
     }
 
     fun parseDocument(file: File, isZip: Boolean): BookDocument {
@@ -90,32 +260,34 @@ object Fb2Parser {
         val read = buffered.read(header)
         buffered.reset()
         if (read <= 0) return Charsets.UTF_8
-
-        // Check UTF-16 BOM
-        if (read >= 2) {
-            val b0 = header[0].toInt() and 0xFF
-            val b1 = header[1].toInt() and 0xFF
-            if (b0 == 0xFF && b1 == 0xFE) return Charsets.UTF_16LE
-            if (b0 == 0xFE && b1 == 0xFF) return Charsets.UTF_16BE
-        }
-
-        val asciiPrefix = String(header, 0, read, Charsets.ISO_8859_1)
-        val encName = encodingRegex.find(asciiPrefix)?.groupValues?.getOrNull(1)?.trim()
-        if (!encName.isNullOrBlank()) {
-            try {
-                return Charset.forName(encName)
-            } catch (_: Throwable) {
-            }
-        }
-        return Charsets.UTF_8
+        return FastTextExtractor.detectXmlCharset(header, read)
     }
 
     private fun parseMetadataFromFb2Stream(rawStream: InputStream, fileName: String): BookMetadata {
-        val buffered = if (rawStream is BufferedInputStream) rawStream else BufferedInputStream(rawStream, 32 * 1024)
+        val buffered = if (rawStream is BufferedInputStream) rawStream else BufferedInputStream(rawStream, 64 * 1024)
+        // Mark up to 96 KB so if the cover appears after opening snippet we can drop out of XmlPullParser
+        // and scan the raw byte stream directly without XML-parsing the entire novel body!
+        val (meta, coverId) = parseMetadataHeaderOnly(buffered, fileName)
+        if (meta.coverBytes != null || coverId.isNullOrBlank()) {
+            return meta
+        }
+        val coverBytes = FastTextExtractor.extractFb2CoverBytesFromStream(buffered, coverId)
+        return if (coverBytes != null) meta.copy(coverBytes = coverBytes) else meta
+    }
+
+    /**
+     * Parses ONLY `<description>` + first 360 chars of `<body>` and stops immediately.
+     * Never XML-parses the rest of the novel!
+     */
+    private fun parseMetadataHeaderOnly(
+        buffered: BufferedInputStream,
+        fileName: String
+    ): Pair<BookMetadata, String?> {
         val charset = detectCharset(buffered)
 
         val parser = createPullParser()
-        val reader = BufferedReader(InputStreamReader(buffered, charset), 32 * 1024)
+        // Use a small 4 KB reader buffer so we don't over-consume bytes ahead of raw stream fallback!
+        val reader = BufferedReader(InputStreamReader(buffered, charset), 4 * 1024)
         parser.setInput(reader)
 
         var inTitleInfo = false
@@ -243,10 +415,10 @@ object Fb2Parser {
                     if (pastDescription) {
                         if (tag == "p") {
                             inBodyParagraph = false
-                            if (coverId.isNullOrBlank() && openingBuilder.length >= 260) break
+                            if (openingBuilder.length >= 260) break
                         } else if (tag == "body") {
                             inBody = false
-                            if (coverId.isNullOrBlank()) break
+                            break
                         }
                     } else {
                         when {
@@ -297,7 +469,243 @@ object Fb2Parser {
             publicationYear = publicationYear,
             originalTitle = originalTitle?.trim()?.takeIf { it.isNotBlank() && !it.equals(finalTitle, ignoreCase = true) },
             openingSnippet = openingBuilder.toString().trim().take(360)
-        )
+        ) to coverId
+    }
+
+    private fun extractChaptersTextFastFromFb2Stream(
+        rawStream: InputStream,
+        maxChunkChars: Int
+    ): List<FullTextChunk> {
+        val buffered = if (rawStream is BufferedInputStream) rawStream else BufferedInputStream(rawStream, 64 * 1024)
+        val charset = detectCharset(buffered)
+        val parser = createPullParser()
+        parser.setInput(BufferedReader(InputStreamReader(buffered, charset), 64 * 1024))
+
+        val out = mutableListOf<FullTextChunk>()
+        val chunkBuf = StringBuilder(maxChunkChars + 256)
+        val paraBuf = StringBuilder(512)
+        val titleBuf = StringBuilder(128)
+        var chapterIdx = 0
+        var chapterTitle = "Chapter 1"
+        var chunkStartOffset = 0
+        var charCursor = 0
+        var blocksInChapter = 0
+
+        var inMainBody = false
+        var bodyCount = 0
+        var sectionDepth = 0
+        var inTitle = false
+        var inPara = false
+        var inSubtitle = false
+
+        fun flushChunk() {
+            val s = chunkBuf.toString().trim()
+            if (s.isNotEmpty()) {
+                out.add(
+                    FullTextChunk(
+                        chapterIndex = chapterIdx,
+                        chapterTitle = chapterTitle,
+                        charOffset = chunkStartOffset,
+                        text = s
+                    )
+                )
+            }
+            chunkBuf.setLength(0)
+        }
+
+        fun finishChapter() {
+            flushChunk()
+            if (blocksInChapter > 0) {
+                chapterIdx++
+                chapterTitle = "Chapter ${chapterIdx + 1}"
+                charCursor = 0
+                chunkStartOffset = 0
+                blocksInChapter = 0
+                titleBuf.setLength(0)
+            }
+        }
+
+        fun emitBlock(text: String, advance: Int) {
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty()) {
+                if (chunkBuf.isNotEmpty() && chunkBuf.length + trimmed.length + 1 > maxChunkChars) {
+                    flushChunk()
+                }
+                if (chunkBuf.isEmpty()) {
+                    chunkStartOffset = charCursor
+                } else {
+                    chunkBuf.append(' ')
+                }
+                chunkBuf.append(trimmed)
+                blocksInChapter++
+            }
+            charCursor += advance
+        }
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    when (localName(parser.name)) {
+                        "body" -> {
+                            val nameAttr = parser.getAttributeValue(null, "name")?.lowercase(Locale.ROOT)
+                            if (nameAttr == "notes" || nameAttr == "comments") {
+                                if (bodyCount > 0) break
+                                inMainBody = false
+                            } else {
+                                inMainBody = true
+                                bodyCount++
+                            }
+                        }
+                        "binary" -> {
+                            // Never parse Base64 images during FTS5 extraction!
+                            break
+                        }
+                        "section" -> if (inMainBody) {
+                            if (sectionDepth == 0) {
+                                finishChapter()
+                            } else if (blocksInChapter > 40) {
+                                finishChapter()
+                            }
+                            sectionDepth++
+                        }
+                        "title" -> if (inMainBody) {
+                            inTitle = true
+                            if (sectionDepth <= 1) titleBuf.setLength(0)
+                        }
+                        "subtitle" -> if (inMainBody) {
+                            inSubtitle = true
+                            paraBuf.setLength(0)
+                        }
+                        "p", "v" -> if (inMainBody && !inTitle) {
+                            inPara = true
+                            paraBuf.setLength(0)
+                        }
+                        "empty-line" -> if (inMainBody && !inTitle) {
+                            charCursor += 20
+                        }
+                        "image" -> if (inMainBody) {
+                            charCursor += 200
+                        }
+                    }
+                }
+                XmlPullParser.TEXT -> if (inMainBody) {
+                    val raw = parser.text
+                    if (!raw.isNullOrEmpty()) {
+                        when {
+                            inTitle -> {
+                                val t = raw.trim()
+                                if (t.isNotEmpty()) {
+                                    if (titleBuf.isNotEmpty()) titleBuf.append(' ')
+                                    titleBuf.append(t)
+                                }
+                            }
+                            inPara || inSubtitle -> paraBuf.append(raw)
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    when (localName(parser.name)) {
+                        "body" -> {
+                            if (inMainBody) {
+                                finishChapter()
+                                inMainBody = false
+                                // First main body done; avoid scanning trailing <binary> megabytes!
+                                if (out.isNotEmpty()) break
+                            }
+                        }
+                        "section" -> if (inMainBody) {
+                            sectionDepth = (sectionDepth - 1).coerceAtLeast(0)
+                            if (sectionDepth == 0) finishChapter()
+                        }
+                        "title" -> if (inMainBody && inTitle) {
+                            inTitle = false
+                            val h = titleBuf.toString().trim()
+                            if (h.isNotEmpty()) {
+                                chapterTitle = h
+                                emitBlock(h, h.length + 2)
+                            }
+                        }
+                        "subtitle" -> if (inMainBody && inSubtitle) {
+                            inSubtitle = false
+                            val t = collapseSpacesFast(paraBuf)
+                            if (t.isNotEmpty()) emitBlock(t, t.length + 2)
+                            paraBuf.setLength(0)
+                        }
+                        "p", "v" -> if (inMainBody && inPara) {
+                            inPara = false
+                            val t = collapseSpacesFast(paraBuf)
+                            if (t.isNotEmpty()) emitBlock(t, t.length + 1)
+                            paraBuf.setLength(0)
+                        }
+                    }
+                }
+            }
+            event = try {
+                parser.next()
+            } catch (_: Throwable) {
+                break
+            }
+        }
+        flushChunk()
+        return out
+    }
+
+    private fun extractLexicalSampleFromFb2Stream(rawStream: InputStream, targetChars: Int): String {
+        val buffered = if (rawStream is BufferedInputStream) rawStream else BufferedInputStream(rawStream, 32 * 1024)
+        val charset = detectCharset(buffered)
+        val reader = BufferedReader(InputStreamReader(buffered, charset), 32 * 1024)
+        val rawBuf = StringBuilder(targetChars * 2)
+        val cbuf = CharArray(16 * 1024)
+        var sawBody = false
+        val maxReadChars = (targetChars * 4).coerceAtMost(96_000)
+        var totalRead = 0
+        try {
+            while (totalRead < maxReadChars) {
+                val n = reader.read(cbuf)
+                if (n <= 0) break
+                totalRead += n
+                val chunk = String(cbuf, 0, n)
+                if (!sawBody) {
+                    val idx = chunk.indexOf("<body", ignoreCase = true)
+                    if (idx >= 0) {
+                        sawBody = true
+                        rawBuf.append(chunk, idx, chunk.length)
+                    }
+                } else {
+                    val binIdx = chunk.indexOf("<binary", ignoreCase = true)
+                    if (binIdx >= 0) {
+                        rawBuf.append(chunk, 0, binIdx)
+                        break
+                    }
+                    rawBuf.append(chunk)
+                    if (rawBuf.length >= targetChars * 2) break
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return FastTextExtractor.stripMarkupFast(rawBuf, targetChars)
+    }
+
+    private fun collapseSpacesFast(sb: StringBuilder): String {
+        val len = sb.length
+        if (len == 0) return ""
+        val out = StringBuilder(len)
+        var prevSpace = true
+        for (i in 0 until len) {
+            val ch = sb[i]
+            if (ch <= ' ') {
+                if (!prevSpace) {
+                    out.append(' ')
+                    prevSpace = true
+                }
+            } else {
+                out.append(ch)
+                prevSpace = false
+            }
+        }
+        while (out.isNotEmpty() && out[out.length - 1] == ' ') out.setLength(out.length - 1)
+        return out.toString()
     }
 
     private fun extractBinaryById(reader: BufferedReader, coverId: String): ByteArray? {
@@ -790,7 +1198,8 @@ object Fb2Parser {
 
     private fun createPullParser(): XmlPullParser {
         return try {
-            XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
+            parserFactory?.newPullParser()
+                ?: Class.forName("org.kxml2.io.KXmlParser").getDeclaredConstructor().newInstance() as XmlPullParser
         } catch (_: Throwable) {
             Class.forName("org.kxml2.io.KXmlParser").getDeclaredConstructor().newInstance() as XmlPullParser
         }

@@ -18,19 +18,19 @@ import com.bookphone.app.data.parser.PlainTextParser
 import com.bookphone.app.data.smartlib.BookFingerprint
 import com.bookphone.app.data.smartlib.LibraryIntelligence
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class ScanProgress(
     val isScanning: Boolean = false,
@@ -134,7 +134,7 @@ class LibraryScanner(
 
         try {
             val discovered = if (root.isContentUri) {
-                discoverSafTree(Uri.parse(root.pathOrUri))
+                discoverSafTreeParallel(Uri.parse(root.pathOrUri))
             } else {
                 discoverDirectDirectory(File(root.pathOrUri))
             }
@@ -216,22 +216,43 @@ class LibraryScanner(
 
             val processedCounter = AtomicInteger(discovered.size - toParse.size)
             val addedCounter = AtomicInteger(0)
-            val semaphore = Semaphore(6)
-            val batchBuffer = mutableListOf<BookEntity>()
+            val workCursor = AtomicInteger(0)
+            val lastProgressEmitAt = AtomicLong(0L)
+
+            // Preload existing entities in bulk chunks (eliminates N individual getBookById roundtrips!)
+            val existingIdsToUpdate = toParse.mapNotNull { existingSigs[it.pathOrUri]?.id }.filter { it > 0L }
+            val existingBooksMap = HashMap<Long, BookEntity>(existingIdsToUpdate.size)
+            if (existingIdsToUpdate.isNotEmpty()) {
+                for (idChunk in existingIdsToUpdate.chunked(400)) {
+                    for (b in bookDao.getBooksByIds(idChunk)) {
+                        existingBooksMap[b.id] = b
+                    }
+                }
+            }
+
+            val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(6, 12)
+            val insertBatch = mutableListOf<BookEntity>()
+            val updateBatch = mutableListOf<BookEntity>()
             val batchLock = Any()
 
             coroutineScope {
-                toParse.map { item ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
+                repeat(workerCount) {
+                    launch(Dispatchers.IO) {
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val idx = workCursor.getAndIncrement()
+                            if (idx >= toParse.size) break
+                            val item = toParse[idx]
                             val existingId = existingSigs[item.pathOrUri]?.id ?: 0L
                             val entity = parseBookFile(item, root.id, existingId)
                             val done = processedCounter.incrementAndGet()
                             if (entity != null) {
                                 addedCounter.incrementAndGet()
+                                var flushInserts: List<BookEntity>? = null
+                                var flushUpdates: List<BookEntity>? = null
+
                                 if (existingId > 0L) {
-                                    // Preserve reading progress, bookmarks (avoid REPLACE cascade!) and manual edits
-                                    val old = bookDao.getBookById(existingId)
+                                    val old = existingBooksMap[existingId]
                                     if (old != null) {
                                         val merged = if (old.manualMetadata) {
                                             old.copy(
@@ -264,23 +285,37 @@ class LibraryScanner(
                                                 annotation = entity.annotation.ifBlank { old.annotation }
                                             )
                                         }
-                                        bookDao.updateBook(merged)
+                                        synchronized(batchLock) {
+                                            updateBatch.add(merged)
+                                            if (updateBatch.size >= 200) {
+                                                flushUpdates = updateBatch.toList()
+                                                updateBatch.clear()
+                                            }
+                                        }
                                     } else {
-                                        bookDao.insertBook(entity.copy(id = 0L))
-                                    }
-                                } else {
-                                    var toFlush: List<BookEntity>? = null
-                                    synchronized(batchLock) {
-                                        batchBuffer.add(entity)
-                                        if (batchBuffer.size >= 80) {
-                                            toFlush = batchBuffer.toList()
-                                            batchBuffer.clear()
+                                        synchronized(batchLock) {
+                                            insertBatch.add(entity.copy(id = 0L))
+                                            if (insertBatch.size >= 250) {
+                                                flushInserts = insertBatch.toList()
+                                                insertBatch.clear()
+                                            }
                                         }
                                     }
-                                    toFlush?.let { bookDao.upsertBooks(it) }
+                                } else {
+                                    synchronized(batchLock) {
+                                        insertBatch.add(entity)
+                                        if (insertBatch.size >= 250) {
+                                            flushInserts = insertBatch.toList()
+                                            insertBatch.clear()
+                                        }
+                                    }
                                 }
+                                flushUpdates?.let { bookDao.updateBooks(it) }
+                                flushInserts?.let { bookDao.upsertBooks(it) }
                             }
-                            if (done % 10 == 0 || done == discovered.size) {
+                            val now = System.currentTimeMillis()
+                            val prevEmit = lastProgressEmitAt.get()
+                            if (done == discovered.size || (now - prevEmit >= 140L && lastProgressEmitAt.compareAndSet(prevEmit, now))) {
                                 _progress.value = ScanProgress(
                                     isScanning = true,
                                     discoveredFiles = discovered.size,
@@ -291,11 +326,14 @@ class LibraryScanner(
                             }
                         }
                     }
-                }.awaitAll()
+                }
             }
 
-            if (batchBuffer.isNotEmpty()) {
-                bookDao.upsertBooks(batchBuffer.toList())
+            if (updateBatch.isNotEmpty()) {
+                bookDao.updateBooks(updateBatch.toList())
+            }
+            if (insertBatch.isNotEmpty()) {
+                bookDao.upsertBooks(insertBatch.toList())
             }
 
             database.scanRootDao().updateScanStats(
@@ -343,12 +381,17 @@ class LibraryScanner(
         return out
     }
 
-    private fun discoverSafTree(treeUri: Uri): List<DiscoveredBookFile> {
-        val out = mutableListOf<DiscoveredBookFile>()
+    /**
+     * Parallelized SAF directory tree walker: queries up to 6 SAF subdirectories concurrently
+     * to hide Android DocumentProvider IPC latency across deeply nested collections.
+     */
+    private suspend fun discoverSafTreeParallel(treeUri: Uri): List<DiscoveredBookFile> {
         val resolver = context.contentResolver
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val stack = ArrayDeque<String>()
-        stack.addLast(rootDocId)
+        val dirQueue = ConcurrentLinkedQueue<String>()
+        dirQueue.add(rootDocId)
+        val pendingDirs = AtomicInteger(1)
+        val out = java.util.Collections.synchronizedList(mutableListOf<DiscoveredBookFile>())
 
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -358,45 +401,61 @@ class LibraryScanner(
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
 
-        while (stack.isNotEmpty()) {
-            val parentId = stack.removeLast()
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-            try {
-                resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        val workers = 6
+        coroutineScope {
+            repeat(workers) {
+                launch(Dispatchers.IO) {
+                    while (pendingDirs.get() > 0) {
+                        val parentId = dirQueue.poll()
+                        if (parentId == null) {
+                            Thread.yield()
+                            continue
+                        }
+                        try {
+                            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+                            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-                    while (cursor.moveToNext()) {
-                        val docId = cursor.getString(idIdx) ?: continue
-                        val name = cursor.getString(nameIdx) ?: continue
-                        if (name.startsWith(".")) continue
-                        val mime = cursor.getString(mimeIdx) ?: ""
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            stack.addLast(docId)
-                        } else {
-                            val fmt = detectFormat(name) ?: continue
-                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                            out.add(
-                                DiscoveredBookFile(
-                                    pathOrUri = docUri.toString(),
-                                    isContentUri = true,
-                                    fileName = name,
-                                    format = fmt,
-                                    fileSize = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
-                                    lastModified = if (modIdx >= 0) cursor.getLong(modIdx) else 0L,
-                                    directFile = null
-                                )
-                            )
+                                val localFiles = mutableListOf<DiscoveredBookFile>()
+                                while (cursor.moveToNext()) {
+                                    val docId = cursor.getString(idIdx) ?: continue
+                                    val name = cursor.getString(nameIdx) ?: continue
+                                    if (name.startsWith(".")) continue
+                                    val mime = cursor.getString(mimeIdx) ?: ""
+                                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                        pendingDirs.incrementAndGet()
+                                        dirQueue.add(docId)
+                                    } else {
+                                        val fmt = detectFormat(name) ?: continue
+                                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                        localFiles.add(
+                                            DiscoveredBookFile(
+                                                pathOrUri = docUri.toString(),
+                                                isContentUri = true,
+                                                fileName = name,
+                                                format = fmt,
+                                                fileSize = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
+                                                lastModified = if (modIdx >= 0) cursor.getLong(modIdx) else 0L,
+                                                directFile = null
+                                            )
+                                        )
+                                    }
+                                }
+                                if (localFiles.isNotEmpty()) out.addAll(localFiles)
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            pendingDirs.decrementAndGet()
                         }
                     }
                 }
-            } catch (_: Throwable) {
             }
         }
-        return out
+        return out.toList()
     }
 
     private fun parseBookFile(item: DiscoveredBookFile, rootId: Long, existingId: Long): BookEntity? {
@@ -412,8 +471,9 @@ class LibraryScanner(
             }
 
             var coverPath: String? = null
+            var precomputedFingerprint = ""
             val metadata: BookMetadata = try {
-                when (item.format) {
+                val parsed = when (item.format) {
                     BookFormat.FB2, BookFormat.FB2_ZIP -> {
                         val isZip = item.format == BookFormat.FB2_ZIP
                         if (workingFile != null) {
@@ -441,6 +501,11 @@ class LibraryScanner(
                     }
                     else -> fallbackMeta(item.fileName)
                 }
+                // Reuse local tempCopy for fingerprint before deleting so SAF URIs aren't opened twice!
+                if (tempCopy != null) {
+                    precomputedFingerprint = BookFingerprint.compute(tempCopy!!)
+                }
+                parsed
             } finally {
                 tempCopy?.delete()
             }
@@ -452,7 +517,7 @@ class LibraryScanner(
             val normAuthor = MetadataNormalizer.normalizeAuthor(metadata.authorRaw)
             val normSeries = MetadataNormalizer.normalizeSeries(metadata.seriesName)
             val colorSeed = MetadataNormalizer.computeColorSeed(metadata.title, normAuthor.displayName, normSeries)
-            val fingerprint = computeFingerprint(item)
+            val fingerprint = precomputedFingerprint.ifBlank { computeFingerprint(item) }
 
             val rawEntity = BookEntity(
                 id = existingId,

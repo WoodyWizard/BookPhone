@@ -1249,7 +1249,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun applyTranslationResult(res: TranslationResult) {
         val existingCard = findMatchingVocabCard(res)
         var isSaved = existingCard != null
-        val lookupCount = if (!res.isPhrase && res.sourceText.isNotBlank()) {
+        val matchedLore = _uiState.value.book?.let { b ->
+            spoilerFreeCompanion.findLoreForTap(b.id, res.sourceText, _uiState.value.currentChapterIndex)
+        }
+        val cleanedSingleToken = res.sourceText.trim()
+        val isCharacterTap = !res.isPhrase && cleanedSingleToken.isNotBlank() && (
+            matchedLore?.category.equals("CHARACTER", ignoreCase = true) == true ||
+                (cleanedSingleToken[0].isUpperCase() &&
+                    com.bookphone.app.data.companion.CharacterSemanticPalette.buildCharacterHighlightMap(
+                        entities = _uiState.value.loreEntities,
+                        maxChapter = _uiState.value.currentChapterIndex,
+                        isDark = false
+                    ).containsKey(normalizeCharacterTokenKey(cleanedSingleToken)))
+        )
+        // Tapping a recognized character opens their Zero-Spoiler Lore card without polluting vocabulary lookups.
+        val lookupCount = if (!res.isPhrase && !isCharacterTap && cleanedSingleToken.isNotBlank()) {
             preferences.recordWordLookupToday()
             _uiState.value.book?.let { b ->
                 val chChars = _uiState.value.document?.chapters?.getOrNull(_uiState.value.currentChapterIndex)?.estimatedCharCount ?: 10000
@@ -1258,9 +1272,6 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             englishAiCoach.recordWordLookup(res.sourceText, res.lemma)
         } else {
             0
-        }
-        val matchedLore = _uiState.value.book?.let { b ->
-            spoilerFreeCompanion.findLoreForTap(b.id, res.sourceText, _uiState.value.currentChapterIndex)
         }
 
         // Auto-hydrate cached contextual meaning & sentence translation in 0ms (zero wasted API tokens!)
@@ -1311,7 +1322,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             res
         }
 
-        if (!isSaved && settings.value.autoSaveTranslatedWords &&
+        if (!isSaved && !isCharacterTap && settings.value.autoSaveTranslatedWords &&
             (hydratedRes.bestShortTranslation.isNotBlank() || cachedContext != null)
         ) {
             saveTranslationInternal(hydratedRes, cachedContext)

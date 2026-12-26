@@ -289,7 +289,7 @@ fun ReaderAppearanceSheet(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             SettingSwitchRow(
-                label = "Color character names in text",
+                label = "Character dots & name colors",
                 checked = settings.highlightCharacterNames,
                 onCheckedChange = { c -> onUpdate { it.copy(highlightCharacterNames = c) } }
             )

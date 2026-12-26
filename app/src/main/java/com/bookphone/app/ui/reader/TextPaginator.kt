@@ -17,6 +17,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
+import com.bookphone.app.data.companion.CharacterHighlightStyle
 import com.bookphone.app.data.parser.BookChapter
 import com.bookphone.app.data.parser.DocBlock
 import com.bookphone.app.data.parser.InlineSpan
@@ -241,7 +242,8 @@ object TextPaginator {
         palette: ReaderPalette,
         pageWidthPx: Int,
         pageHeightPx: Int,
-        density: Float
+        density: Float,
+        characterHighlightMap: Map<String, CharacterHighlightStyle> = emptyMap()
     ): List<ReaderPage> {
         if (pageWidthPx <= 40 || pageHeightPx <= 80) return emptyList()
 
@@ -326,6 +328,8 @@ object TextPaginator {
             var offset = 0
             var firstChunk = true
             val maxW = if (isQuote) (pageWidthPx - (22 * density).toInt()).coerceAtLeast(80) else pageWidthPx
+            val fontSizeSp = if (style.fontSize.isSp) style.fontSize.value else settings.fontSizeSp
+            val activeCharMap = if (!isHeading) characterHighlightMap else emptyMap()
 
             while (offset < rawText.length) {
                 val remaining = rawText.substring(offset)
@@ -341,10 +345,17 @@ object TextPaginator {
                     accent = palette.accent,
                     indentFirstLine = indentFirstLine && firstChunk
                 )
+                val measureLayout = applyCharacterDotPlaceholdersForMeasure(
+                    baseAnnotated = annotated,
+                    rawText = remaining,
+                    characterHighlightMap = activeCharMap,
+                    fontSizeSp = fontSizeSp
+                )
 
                 val measured = textMeasurer.measure(
-                    text = annotated,
+                    text = measureLayout.annotated,
                     style = style,
+                    placeholders = measureLayout.placeholders,
                     constraints = Constraints(maxWidth = maxW)
                 )
 
@@ -392,7 +403,9 @@ object TextPaginator {
                     }
 
                     // Verify the sliced standalone paragraph still fits after re-wrapping (LineBreak.Paragraph can add 1 line!)
-                    var splitEnd = measured.getLineEnd(fitLines - 1, visibleEnd = false)
+                    val dispSplitInit = measured.getLineEnd(fitLines - 1, visibleEnd = false)
+                        .coerceIn(1, measureLayout.annotated.length)
+                    var splitEnd = measureLayout.dispToRaw[dispSplitInit.coerceIn(0, measureLayout.dispToRaw.lastIndex)]
                         .coerceIn(1, remaining.length)
                     var sliceText = remaining.substring(0, splitEnd).trimEnd()
                     var sliceSpans = subSpans.mapNotNull { sp ->
@@ -407,14 +420,23 @@ object TextPaginator {
                         indentFirstLine = indentFirstLine && firstChunk
                     )
                     while (fitLines > 1) {
+                        val sliceMeasureLayout = applyCharacterDotPlaceholdersForMeasure(
+                            baseAnnotated = sliceAnnotated,
+                            rawText = sliceText,
+                            characterHighlightMap = activeCharMap,
+                            fontSizeSp = fontSizeSp
+                        )
                         val reMeasured = textMeasurer.measure(
-                            text = sliceAnnotated,
+                            text = sliceMeasureLayout.annotated,
                             style = style,
+                            placeholders = sliceMeasureLayout.placeholders,
                             constraints = Constraints(maxWidth = maxW)
                         )
                         if (reMeasured.size.height <= availH) break
                         fitLines--
-                        splitEnd = measured.getLineEnd(fitLines - 1, visibleEnd = false)
+                        val dispSplit = measured.getLineEnd(fitLines - 1, visibleEnd = false)
+                            .coerceIn(1, measureLayout.annotated.length)
+                        splitEnd = measureLayout.dispToRaw[dispSplit.coerceIn(0, measureLayout.dispToRaw.lastIndex)]
                             .coerceIn(1, remaining.length)
                         sliceText = remaining.substring(0, splitEnd).trimEnd()
                         sliceSpans = subSpans.mapNotNull { sp ->

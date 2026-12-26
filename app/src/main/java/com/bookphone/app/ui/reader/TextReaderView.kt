@@ -45,6 +45,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
@@ -86,6 +88,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -115,6 +119,7 @@ import com.bookphone.app.data.translate.WordMemoryLevel
 import com.bookphone.app.ui.theme.LiterataFontFamily
 import com.bookphone.app.ui.theme.ReaderPalette
 import com.bookphone.app.ui.theme.toFontFamily
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -231,6 +236,10 @@ fun TextReaderView(
         val pageHeightPx = (constraints.maxHeight - topHeaderPx - bottomFooterPx - peekStripPx - safeBottomBufferPx)
             .coerceAtLeast(160)
 
+        val activeCharMapForPaging = remember(settings.highlightCharacterNames, characterHighlightMap) {
+            if (settings.highlightCharacterNames) characterHighlightMap else emptyMap()
+        }
+
         val pages = remember(
             chapter,
             pageWidthPx,
@@ -240,7 +249,8 @@ fun TextReaderView(
             settings.fontSizeSp,
             settings.lineHeightMultiplier,
             settings.justifyText,
-            palette.isDark
+            palette.isDark,
+            activeCharMapForPaging
         ) {
             TextPaginator.paginateChapter(
                 chapter = chapter,
@@ -249,7 +259,8 @@ fun TextReaderView(
                 palette = palette,
                 pageWidthPx = pageWidthPx,
                 pageHeightPx = pageHeightPx,
-                density = density.density
+                density = density.density,
+                characterHighlightMap = activeCharMapForPaging
             )
         }
 
@@ -472,7 +483,8 @@ fun TextReaderView(
                                     activeSelection = activeSelection,
                                     wordMemoryMap = wordMemoryMap,
                                     wordTierMode = if (settings.highlightLearningWords) settings.wordTierMode else WordTierHighlightMode.OFF,
-                                    characterHighlightMap = if (settings.highlightCharacterNames) characterHighlightMap else emptyMap(),
+                                    characterHighlightMap = characterHighlightMap,
+                                    showCharacterHighlights = settings.highlightCharacterNames,
                                     audioHighlight = audioHighlight,
                                     bilingualPeekMode = bilingualPeekMode,
                                     bilingualShowAllSubtitles = bilingualShowAllSubtitles,
@@ -888,7 +900,8 @@ private fun ScrollChapterReaderView(
                     activeSelection = activeSelection,
                     wordMemoryMap = wordMemoryMap,
                     wordTierMode = if (settings.highlightLearningWords) settings.wordTierMode else WordTierHighlightMode.OFF,
-                    characterHighlightMap = if (settings.highlightCharacterNames) characterHighlightMap else emptyMap(),
+                    characterHighlightMap = characterHighlightMap,
+                    showCharacterHighlights = settings.highlightCharacterNames,
                     audioHighlight = audioHighlight,
                     bilingualPeekMode = bilingualPeekMode,
                     bilingualShowAllSubtitles = bilingualShowAllSubtitles,
@@ -993,7 +1006,7 @@ private fun ScrollChapterReaderView(
     }
 }
 
-private data class TierUnderlineSpan(
+internal data class TierUnderlineSpan(
     val start: Int,
     val end: Int,
     val tier: WordLookupTier,
@@ -1010,6 +1023,7 @@ private fun RenderPageItem(
     wordMemoryMap: Map<String, WordMemoryEntry>,
     wordTierMode: WordTierHighlightMode = WordTierHighlightMode.UNDERLINE,
     characterHighlightMap: Map<String, CharacterHighlightStyle> = emptyMap(),
+    showCharacterHighlights: Boolean = true,
     audioHighlight: Triple<Int, Int, Int>? = null,
     bilingualPeekMode: Boolean = false,
     bilingualShowAllSubtitles: Boolean = false,
@@ -1041,102 +1055,61 @@ private fun RenderPageItem(
             val topDp = with(density) { item.topPaddingPx.toDp() }
             val bottomDp = with(density) { item.bottomPaddingPx.toDp() }
 
-            val styledAndSpans = remember(
+            val renderData = remember(
                 item.annotated,
+                item.rawText,
+                item.isHeading,
                 item.blockIndex,
                 item.blockCharOffset,
+                item.id,
                 activeSelection,
                 audioHighlight,
                 wordMemoryMap,
                 wordTierMode,
                 characterHighlightMap,
+                showCharacterHighlights,
                 highlightLearningWords,
                 palette.highlightWord,
                 palette.accent,
                 palette.isDark
             ) {
-                val needWordMem = highlightLearningWords &&
-                    wordTierMode != WordTierHighlightMode.OFF &&
-                    !item.isHeading &&
-                    wordMemoryMap.isNotEmpty()
-                val needCharColors = !item.isHeading && characterHighlightMap.isNotEmpty()
-                val hasActive = activeSelection != null && activeSelection.blockId == item.id
-                val hasAudio = audioHighlight != null && item.blockIndex >= 0 && audioHighlight.first == item.blockIndex
-                if (!needWordMem && !needCharColors && !hasActive && !hasAudio) {
-                    item.annotated to emptyList<TierUnderlineSpan>()
+                buildStyledParagraphRenderData(
+                    baseAnnotated = item.annotated,
+                    rawText = item.rawText,
+                    isHeading = item.isHeading,
+                    blockIndex = item.blockIndex,
+                    blockCharOffset = item.blockCharOffset,
+                    itemId = item.id,
+                    activeSelection = activeSelection,
+                    audioHighlight = audioHighlight,
+                    wordMemoryMap = wordMemoryMap,
+                    wordTierMode = wordTierMode,
+                    highlightLearningWords = highlightLearningWords,
+                    characterHighlightMap = characterHighlightMap,
+                    showCharacterHighlights = showCharacterHighlights,
+                    highlightWordColor = palette.highlightWord,
+                    accentColor = palette.accent,
+                    isDark = palette.isDark
+                )
+            }
+            val displayAnnotated = renderData.displayAnnotated
+            val tierSpans = renderData.tierSpans
+            val characterDotSpans = renderData.characterDotSpans
+            val currentDispToRaw by rememberUpdatedState(renderData.dispToRaw)
+
+            val dotPlaceholder = remember(item.textStyle.fontSize) {
+                val sp = if (item.textStyle.fontSize.isSp) item.textStyle.fontSize.value else 19f
+                characterDotPlaceholder(sp)
+            }
+            // Width-only inline spacer reserves exact horizontal room for each leading dot;
+            // the visible circles are drawn in drawBehind with TextAlign.Justify compensation.
+            val inlineContentMap = remember(characterDotSpans.isNotEmpty(), dotPlaceholder) {
+                if (characterDotSpans.isEmpty()) {
+                    emptyMap()
                 } else {
-                    val underlines = mutableListOf<TierUnderlineSpan>()
-                    val styled = buildAnnotatedString {
-                        append(item.annotated)
-                        if (needWordMem || needCharColors) {
-                            val tokens = TextSelectionHelper.tokenize(item.rawText)
-                            for (tok in tokens) {
-                                if (tok.text.length < 3) continue
-                                val s = tok.start.coerceIn(0, item.annotated.length)
-                                val e = tok.end.coerceIn(s, item.annotated.length)
-                                if (e <= s) continue
-
-                                // IDE-style semantic character name coloring (text ink color only, never clashes with underlines!)
-                                if (needCharColors && tok.text.firstOrNull()?.isUpperCase() == true) {
-                                    val charStyle = characterHighlightMap[tok.text.lowercase()]
-                                    if (charStyle != null) {
-                                        addStyle(
-                                            SpanStyle(
-                                                color = charStyle.color,
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            s,
-                                            e
-                                        )
-                                    }
-                                }
-
-                                // RPG-tiered word lookup underlines (colored underline via drawBehind + optional soft tint)
-                                if (needWordMem) {
-                                    var bestEntry: WordMemoryEntry? = null
-                                    for (cand in EnglishLemmatizer.candidates(tok.text)) {
-                                        val entry = wordMemoryMap[cand]
-                                        if (entry != null) {
-                                            bestEntry = entry
-                                            break
-                                        }
-                                    }
-                                    if (bestEntry != null && bestEntry.level != WordMemoryLevel.MASTERED) {
-                                        val isLearning = bestEntry.level == WordMemoryLevel.LEARNING
-                                        if (isLearning || tok.text.lowercase() !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS) {
-                                            underlines.add(TierUnderlineSpan(s, e, bestEntry.tier, isLearning))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (hasAudio) {
-                            val relStart = (audioHighlight.second - item.blockCharOffset).coerceIn(0, item.annotated.length)
-                            val relEnd = (audioHighlight.third - item.blockCharOffset).coerceIn(relStart, item.annotated.length)
-                            if (relEnd > relStart) {
-                                addStyle(
-                                    SpanStyle(
-                                        background = palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.28f),
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    relStart,
-                                    relEnd
-                                )
-                            }
-                        }
-                        if (hasActive) {
-                            val s = activeSelection.highlightStart.coerceIn(0, item.annotated.length)
-                            val e = activeSelection.highlightEnd.coerceIn(s, item.annotated.length)
-                            if (e > s) {
-                                addStyle(SpanStyle(background = palette.highlightWord), s, e)
-                            }
-                        }
-                    }
-                    styled to underlines
+                    mapOf(CHAR_DOT_INLINE_ID to InlineTextContent(dotPlaceholder) { })
                 }
             }
-            val displayAnnotated = styledAndSpans.first
-            val tierSpans = styledAndSpans.second
 
             var layoutResult by remember(item.id) { mutableStateOf<TextLayoutResult?>(null) }
             var blockTopY by remember(item.id) { mutableFloatStateOf(0f) }
@@ -1223,6 +1196,7 @@ private fun RenderPageItem(
                     BasicText(
                         text = displayAnnotated,
                         style = item.textStyle,
+                        inlineContent = inlineContentMap,
                         onTextLayout = { layoutResult = it },
                         modifier = Modifier
                             .weight(1f)
@@ -1230,12 +1204,51 @@ private fun RenderPageItem(
                                 val lr = layoutResult ?: return@drawBehind
                                 val layoutText = lr.layoutInput.text.text
                                 val textLen = layoutText.length
-                                if (textLen <= 0 || tierSpans.isEmpty()) return@drawBehind
+                                if (textLen <= 0 || (tierSpans.isEmpty() && characterDotSpans.isEmpty()) || textLen != displayAnnotated.length) {
+                                    return@drawBehind
+                                }
                                 val isJustified = item.textStyle.textAlign == TextAlign.Justify
                                 val drawSoftWash = wordTierMode == WordTierHighlightMode.UNDERLINE_TINT
                                 val padH = 1.6.dp.toPx()
                                 val padV = 1.5.dp.toPx()
                                 val cornerPx = 4.dp.toPx()
+
+                                if (characterDotSpans.isNotEmpty()) {
+                                    val fontSizePx = if (item.textStyle.fontSize.isSp) {
+                                        item.textStyle.fontSize.toPx()
+                                    } else {
+                                        19.sp.toPx()
+                                    }
+                                    for (dot in characterDotSpans) {
+                                        val idx = dot.dispIndex.coerceIn(0, textLen - 1)
+                                        val lineIdx = lr.getLineForOffset(idx)
+                                        val box = lr.getBoundingBox(idx)
+                                        val (dotLeft, dotRight) = computeJustifiedSpanHorizontal(
+                                            lr = lr,
+                                            text = layoutText,
+                                            lineIdx = lineIdx,
+                                            startChar = idx,
+                                            endCharInclusive = idx,
+                                            rawLeft = box.left,
+                                            rawRight = box.right,
+                                            isJustified = isJustified,
+                                            layoutWidth = size.width
+                                        )
+                                        val boxW = (dotRight - dotLeft).coerceAtLeast(fontSizePx * 0.36f)
+                                        val radius = (fontSizePx * 0.145f).coerceAtMost(boxW * 0.34f)
+                                        val baseline = lr.getLineBaseline(lineIdx)
+                                        val centerY = (baseline - fontSizePx * 0.31f)
+                                            .coerceIn(box.top + radius, (box.bottom - radius).coerceAtLeast(box.top + radius))
+                                        drawCircle(
+                                            color = dot.color.copy(alpha = 0.96f),
+                                            radius = radius,
+                                            center = Offset(
+                                                x = dotLeft + boxW * 0.35f,
+                                                y = centerY
+                                            )
+                                        )
+                                    }
+                                }
 
                                 for (span in tierSpans) {
                                     val s = span.start.coerceIn(0, textLen - 1)
@@ -1318,12 +1331,14 @@ private fun RenderPageItem(
                                         }
                                         val lr = layoutResult ?: return@detectTapGestures
                                         val isJustified = item.textStyle.textAlign == TextAlign.Justify
-                                        val charIdx = resolveOffsetForTap(
+                                        val dispIdx = resolveOffsetForTap(
                                             lr = lr,
                                             text = lr.layoutInput.text.text,
                                             tapOffset = offset,
                                             isJustified = isJustified
                                         )
+                                        val d2r = currentDispToRaw
+                                        val charIdx = d2r[dispIdx.coerceIn(0, d2r.lastIndex)]
                                         val yFrac = ((blockTopY + offset.y - viewportTopY) / viewportHeightPx.coerceAtLeast(1f))
                                             .coerceIn(0f, 1f)
                                         val noteRef = item.footnoteRefs.firstOrNull { charIdx in it.start..it.end }
@@ -1371,8 +1386,11 @@ private fun RenderPageItem(
                                             return@detectDragGesturesAfterLongPress
                                         }
                                         val lr = layoutResult ?: return@detectDragGesturesAfterLongPress
+                                        val isJustified = item.textStyle.textAlign == TextAlign.Justify
+                                        val d2r = currentDispToRaw
                                         dragActive = true
-                                        dragStartOffset = lr.getOffsetForPosition(pos)
+                                        val dispStart = resolveOffsetForTap(lr, lr.layoutInput.text.text, pos, isJustified)
+                                        dragStartOffset = d2r[dispStart.coerceIn(0, d2r.lastIndex)]
                                         lastEndOffset = dragStartOffset
                                         dragYFrac = ((blockTopY + pos.y - viewportTopY) / viewportHeightPx.coerceAtLeast(1f))
                                             .coerceIn(0f, 1f)
@@ -1381,7 +1399,10 @@ private fun RenderPageItem(
                                     onDrag = { change, _ ->
                                         if (!dragActive) return@detectDragGesturesAfterLongPress
                                         val lr = layoutResult ?: return@detectDragGesturesAfterLongPress
-                                        val cur = lr.getOffsetForPosition(change.position)
+                                        val isJustified = item.textStyle.textAlign == TextAlign.Justify
+                                        val d2r = currentDispToRaw
+                                        val dispCur = resolveOffsetForTap(lr, lr.layoutInput.text.text, change.position, isJustified)
+                                        val cur = d2r[dispCur.coerceIn(0, d2r.lastIndex)]
                                         if (cur != lastEndOffset) {
                                             lastEndOffset = cur
                                             onPhraseRangeSelected(item.id, item.rawText, dragStartOffset, cur, dragYFrac)
@@ -2099,4 +2120,359 @@ private fun resolveOffsetForTap(
         if (text[i] == ' ') spacesSoFar++
     }
     return bestIdx
+}
+
+internal const val CHAR_DOT_INLINE_ID = "char_dot"
+// Open-punctuation '(' (UAX #14 class OP) prevents a line break between dot and name,
+// allows breaking after a preceding space, never stretches under TextAlign.Justify,
+// and never interferes with Hyphens.Auto on the character name itself.
+internal const val CHAR_DOT_ALT_TEXT = "("
+
+internal data class CharacterDotSpan(
+    val dispIndex: Int,
+    val color: Color,
+    val colorSlot: Int
+)
+
+internal fun normalizeCharacterTokenKey(rawToken: String): String {
+    val lower = rawToken.lowercase(Locale.ROOT)
+    return when {
+        lower.endsWith("'s") && lower.length >= 5 -> lower.dropLast(2)
+        lower.endsWith("\u2019s") && lower.length >= 5 -> lower.dropLast(2)
+        else -> lower
+    }
+}
+
+internal fun characterDotPlaceholder(fontSizeSp: Float): Placeholder = Placeholder(
+    width = (fontSizeSp * 0.48f).sp,
+    height = (fontSizeSp * 0.86f).sp,
+    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+)
+
+internal data class CharacterTokenMatch(
+    val start: Int,
+    val end: Int,
+    val style: CharacterHighlightStyle,
+    val insertLeadingDot: Boolean
+)
+
+internal fun findCharacterTokenMatches(
+    rawText: String,
+    tokens: List<WordToken>,
+    characterHighlightMap: Map<String, CharacterHighlightStyle>
+): List<CharacterTokenMatch> {
+    if (characterHighlightMap.isEmpty() || tokens.isEmpty()) return emptyList()
+    val matches = mutableListOf<CharacterTokenMatch>()
+    for (tok in tokens) {
+        if (tok.text.length < 3 || !tok.text[0].isUpperCase()) continue
+        val key = normalizeCharacterTokenKey(tok.text)
+        val style = characterHighlightMap[key] ?: continue
+        val prev = matches.lastOrNull()
+        val isContinuationOfSameCharacter = prev != null &&
+            prev.style.canonicalName == style.canonicalName &&
+            tok.start > prev.end &&
+            (tok.start - prev.end) <= 2 &&
+            rawText.substring(prev.end, tok.start).all { it == ' ' || it == '-' || it == '\u00A0' }
+        matches.add(
+            CharacterTokenMatch(
+                start = tok.start,
+                end = tok.end,
+                style = style,
+                insertLeadingDot = !isContinuationOfSameCharacter
+            )
+        )
+    }
+    return matches
+}
+
+internal data class PaginatorDotLayout(
+    val annotated: AnnotatedString,
+    val placeholders: List<AnnotatedString.Range<Placeholder>>,
+    val dispToRaw: IntArray
+)
+
+internal fun applyCharacterDotPlaceholdersForMeasure(
+    baseAnnotated: AnnotatedString,
+    rawText: String,
+    characterHighlightMap: Map<String, CharacterHighlightStyle>,
+    fontSizeSp: Float
+): PaginatorDotLayout {
+    val rawLen = rawText.length
+    if (characterHighlightMap.isEmpty() || rawLen == 0) {
+        return PaginatorDotLayout(baseAnnotated, emptyList(), IntArray(rawLen + 1) { it })
+    }
+    val tokens = TextSelectionHelper.tokenize(rawText)
+    val dotStarts = findCharacterTokenMatches(rawText, tokens, characterHighlightMap)
+        .filter { it.insertLeadingDot }
+        .map { it.start }
+    if (dotStarts.isEmpty()) {
+        return PaginatorDotLayout(baseAnnotated, emptyList(), IntArray(rawLen + 1) { it })
+    }
+
+    val placeholder = characterDotPlaceholder(fontSizeSp)
+    val rawToDispStart = IntArray(rawLen + 1)
+    val rawToDispEnd = IntArray(rawLen + 1)
+    val dispLen = rawLen + dotStarts.size
+    val dispToRaw = IntArray(dispLen + 1)
+    val placeholders = ArrayList<AnnotatedString.Range<Placeholder>>(dotStarts.size)
+
+    var dotPtr = 0
+    var dispCursor = 0
+    val annotated = buildAnnotatedString {
+        for (rawIdx in 0..rawLen) {
+            while (dotPtr < dotStarts.size && dotStarts[dotPtr] == rawIdx) {
+                dispToRaw[dispCursor] = rawIdx
+                append(CHAR_DOT_ALT_TEXT)
+                placeholders.add(AnnotatedString.Range(placeholder, dispCursor, dispCursor + 1))
+                dispCursor++
+                dotPtr++
+            }
+            rawToDispStart[rawIdx] = dispCursor
+            if (rawIdx < rawLen) {
+                dispToRaw[dispCursor] = rawIdx
+                append(rawText[rawIdx])
+                dispCursor++
+                rawToDispEnd[rawIdx + 1] = dispCursor
+            }
+        }
+        dispToRaw[dispCursor] = rawLen
+
+        for (ps in baseAnnotated.paragraphStyles) {
+            val pStart = if (ps.start == 0) 0 else rawToDispStart[ps.start.coerceIn(0, rawLen)]
+            val pEnd = if (ps.end >= rawLen) dispCursor else rawToDispEnd[ps.end.coerceIn(0, rawLen)]
+            if (pEnd > pStart) addStyle(ps.item, pStart, pEnd)
+        }
+        for (sp in baseAnnotated.spanStyles) {
+            val sStart = rawToDispStart[sp.start.coerceIn(0, rawLen)]
+            val sEnd = rawToDispEnd[sp.end.coerceIn(0, rawLen)]
+            if (sEnd > sStart) addStyle(sp.item, sStart, sEnd)
+        }
+    }
+    return PaginatorDotLayout(annotated, placeholders, dispToRaw)
+}
+
+internal data class StyledParagraphRenderData(
+    val displayAnnotated: AnnotatedString,
+    val tierSpans: List<TierUnderlineSpan>,
+    val characterDotSpans: List<CharacterDotSpan>,
+    val dispToRaw: IntArray
+)
+
+internal fun buildStyledParagraphRenderData(
+    baseAnnotated: AnnotatedString,
+    rawText: String,
+    isHeading: Boolean,
+    blockIndex: Int,
+    blockCharOffset: Int,
+    itemId: String,
+    activeSelection: TappedWordSelection?,
+    audioHighlight: Triple<Int, Int, Int>?,
+    wordMemoryMap: Map<String, WordMemoryEntry>,
+    wordTierMode: WordTierHighlightMode,
+    highlightLearningWords: Boolean,
+    characterHighlightMap: Map<String, CharacterHighlightStyle>,
+    showCharacterHighlights: Boolean,
+    highlightWordColor: Color,
+    accentColor: Color,
+    isDark: Boolean
+): StyledParagraphRenderData {
+    val rawLen = rawText.length
+    val needWordMem = highlightLearningWords &&
+        wordTierMode != WordTierHighlightMode.OFF &&
+        !isHeading &&
+        wordMemoryMap.isNotEmpty()
+    val hasKnownChars = !isHeading && characterHighlightMap.isNotEmpty()
+    val needCharVisuals = showCharacterHighlights && hasKnownChars
+    val activeSel = activeSelection?.takeIf { it.blockId == itemId }
+    val audioRange = audioHighlight?.takeIf { blockIndex >= 0 && it.first == blockIndex }
+
+    if (!needWordMem && !needCharVisuals && activeSel == null && audioRange == null) {
+        return StyledParagraphRenderData(
+            displayAnnotated = baseAnnotated,
+            tierSpans = emptyList(),
+            characterDotSpans = emptyList(),
+            dispToRaw = IntArray(rawLen + 1) { it }
+        )
+    }
+
+    val rawUnderlines = mutableListOf<TierUnderlineSpan>()
+    val charMatches = if (hasKnownChars || needWordMem) {
+        val tokens = TextSelectionHelper.tokenize(rawText)
+        val matchedChars = if (hasKnownChars) {
+            findCharacterTokenMatches(rawText, tokens, characterHighlightMap)
+        } else {
+            emptyList()
+        }
+        val charTokenStarts = if (matchedChars.isNotEmpty()) {
+            matchedChars.map { it.start }.toHashSet()
+        } else {
+            emptySet()
+        }
+
+        if (needWordMem) {
+            for (tok in tokens) {
+                if (tok.text.length < 3) continue
+                // Never draw vocabulary RPG underlines or washes on recognized character names.
+                if (tok.start in charTokenStarts) continue
+                val s = tok.start.coerceIn(0, rawLen)
+                val e = tok.end.coerceIn(s, rawLen)
+                if (e <= s) continue
+
+                var bestEntry: WordMemoryEntry? = null
+                for (cand in EnglishLemmatizer.candidates(tok.text)) {
+                    val entry = wordMemoryMap[cand]
+                    if (entry != null) {
+                        bestEntry = entry
+                        break
+                    }
+                }
+                if (bestEntry != null && bestEntry.level != WordMemoryLevel.MASTERED) {
+                    val isLearning = bestEntry.level == WordMemoryLevel.LEARNING
+                    if (isLearning || tok.text.lowercase(Locale.ROOT) !in EnglishAiCoach.PASSIVE_UNDERLINE_STOPWORDS) {
+                        rawUnderlines.add(TierUnderlineSpan(s, e, bestEntry.tier, isLearning))
+                    }
+                }
+            }
+        }
+        if (needCharVisuals) matchedChars else emptyList()
+    } else {
+        emptyList()
+    }
+
+    val dotMatches = charMatches.filter { it.insertLeadingDot }
+    if (dotMatches.isEmpty()) {
+        val identityDispToRaw = IntArray(rawLen + 1) { it }
+        val display = buildAnnotatedString {
+            append(baseAnnotated)
+            for (m in charMatches) {
+                val s = m.start.coerceIn(0, rawLen)
+                val e = m.end.coerceIn(s, rawLen)
+                if (e > s) {
+                    addStyle(SpanStyle(color = m.style.color, fontWeight = FontWeight.Medium), s, e)
+                }
+            }
+            if (audioRange != null) {
+                val relStart = (audioRange.second - blockCharOffset).coerceIn(0, rawLen)
+                val relEnd = (audioRange.third - blockCharOffset).coerceIn(relStart, rawLen)
+                if (relEnd > relStart) {
+                    addStyle(
+                        SpanStyle(
+                            background = accentColor.copy(alpha = if (isDark) 0.36f else 0.28f),
+                            fontWeight = FontWeight.Medium
+                        ),
+                        relStart,
+                        relEnd
+                    )
+                }
+            }
+            if (activeSel != null) {
+                val s = activeSel.highlightStart.coerceIn(0, rawLen)
+                val e = activeSel.highlightEnd.coerceIn(s, rawLen)
+                if (e > s) {
+                    addStyle(SpanStyle(background = highlightWordColor), s, e)
+                }
+            }
+        }
+        return StyledParagraphRenderData(
+            displayAnnotated = display,
+            tierSpans = rawUnderlines,
+            characterDotSpans = emptyList(),
+            dispToRaw = identityDispToRaw
+        )
+    }
+
+    val rawToDispStart = IntArray(rawLen + 1)
+    val rawToDispEnd = IntArray(rawLen + 1)
+    val dispLen = rawLen + dotMatches.size
+    val dispToRaw = IntArray(dispLen + 1)
+    val dotSpans = ArrayList<CharacterDotSpan>(dotMatches.size)
+
+    var dotPtr = 0
+    var dispCursor = 0
+    val display = buildAnnotatedString {
+        for (rawIdx in 0..rawLen) {
+            while (dotPtr < dotMatches.size && dotMatches[dotPtr].start == rawIdx) {
+                val m = dotMatches[dotPtr]
+                dispToRaw[dispCursor] = rawIdx
+                dotSpans.add(CharacterDotSpan(dispCursor, m.style.color, m.style.colorSlot))
+                appendInlineContent(
+                    id = CHAR_DOT_INLINE_ID,
+                    alternateText = CHAR_DOT_ALT_TEXT
+                )
+                dispCursor++
+                dotPtr++
+            }
+            rawToDispStart[rawIdx] = dispCursor
+            if (rawIdx < rawLen) {
+                dispToRaw[dispCursor] = rawIdx
+                append(rawText[rawIdx])
+                dispCursor++
+                rawToDispEnd[rawIdx + 1] = dispCursor
+            }
+        }
+        dispToRaw[dispCursor] = rawLen
+
+        // Preserve paragraph styles (such as first-line TextIndent) across the whole paragraph including leading dots
+        for (ps in baseAnnotated.paragraphStyles) {
+            val pStart = if (ps.start == 0) 0 else rawToDispStart[ps.start.coerceIn(0, rawLen)]
+            val pEnd = if (ps.end >= rawLen) dispCursor else rawToDispEnd[ps.end.coerceIn(0, rawLen)]
+            if (pEnd > pStart) addStyle(ps.item, pStart, pEnd)
+        }
+        // Remap inline formatting spans (bold, italic, code, footnotes)
+        for (sp in baseAnnotated.spanStyles) {
+            val sStart = rawToDispStart[sp.start.coerceIn(0, rawLen)]
+            val sEnd = rawToDispEnd[sp.end.coerceIn(0, rawLen)]
+            if (sEnd > sStart) addStyle(sp.item, sStart, sEnd)
+        }
+        // Apply crisp semantic ink color to recognized character names (zero box, zero underline)
+        for (m in charMatches) {
+            val s = rawToDispStart[m.start.coerceIn(0, rawLen)]
+            val e = rawToDispEnd[m.end.coerceIn(0, rawLen)]
+            if (e > s) {
+                addStyle(SpanStyle(color = m.style.color, fontWeight = FontWeight.Medium), s, e)
+            }
+        }
+        if (audioRange != null) {
+            val relStart = (audioRange.second - blockCharOffset).coerceIn(0, rawLen)
+            val relEnd = (audioRange.third - blockCharOffset).coerceIn(relStart, rawLen)
+            if (relEnd > relStart) {
+                val s = rawToDispStart[relStart]
+                val e = rawToDispEnd[relEnd]
+                if (e > s) {
+                    addStyle(
+                        SpanStyle(
+                            background = accentColor.copy(alpha = if (isDark) 0.36f else 0.28f),
+                            fontWeight = FontWeight.Medium
+                        ),
+                        s,
+                        e
+                    )
+                }
+            }
+        }
+        if (activeSel != null) {
+            val sRaw = activeSel.highlightStart.coerceIn(0, rawLen)
+            val eRaw = activeSel.highlightEnd.coerceIn(sRaw, rawLen)
+            if (eRaw > sRaw) {
+                val s = rawToDispStart[sRaw]
+                val e = rawToDispEnd[eRaw]
+                if (e > s) {
+                    addStyle(SpanStyle(background = highlightWordColor), s, e)
+                }
+            }
+        }
+    }
+
+    val remappedUnderlines = rawUnderlines.mapNotNull { u ->
+        val s = rawToDispStart[u.start.coerceIn(0, rawLen)]
+        val e = rawToDispEnd[u.end.coerceIn(0, rawLen)]
+        if (e > s) TierUnderlineSpan(s, e, u.tier, u.isSavedLearning) else null
+    }
+
+    return StyledParagraphRenderData(
+        displayAnnotated = display,
+        tierSpans = remappedUnderlines,
+        characterDotSpans = dotSpans,
+        dispToRaw = dispToRaw
+    )
 }

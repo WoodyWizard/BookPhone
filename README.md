@@ -205,7 +205,7 @@ BookPhone turns a raw folder of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, a
 
 ### Independent Full-Book AI Analysis & Zero-Spoiler Co-Reader
 - **Strict Spoiler Watermark & Per-Chapter Snapshots:** Analyze an entire book chapter-by-chapter in the background (with an instant offline cast fallback when no API key is set) while storing immutable per-chapter character snapshots (`<= currentChapterIndex`) so future twists, statuses, or relationships never leak early.
-- **IDE-Style Semantic Character Highlighting (Toggleable):** Softly colors recognized character names directly in book ink (proper-noun guarded, zero background boxes) so names stay visually distinct without clashing with RPG word underlines.
+- **Semantic Character Dots & Name Coloring (Toggleable):** Marks recognized character names with a crisp colored leading dot paired with soft semantic text ink (proper-noun guarded, multi-word and possessive aware, zero background boxes, zero underlines) so characters stay instantaneously distinct from RPG vocabulary highlights and never pollute word lookup history when tapped.
 - **5-Tab Companion Sheet (`Recap` | `Cast` | `Timeline` | `Theories` | `Ask`):** Catch-up briefings ("Previously On..."), interactive character relationship graph with semantic colors, deduplicated edge labels, `Zero-Spoiler Scrubber`, and optional `Presence Map` (`Characters x Chapters`), vertical read-chapter `Scene Timeline`, "Did I Call It?" prediction journal, and freeform EN/RU Q&A chat.
 - **Optional Chapter Pulse & Chapter Debrief Cards:** Toggleable compact chapter intro cards (POV, setting, time, 1-line hook, colored cast chips) and end-of-chapter 3-bullet debriefs right inside the reader.
 
@@ -233,10 +233,10 @@ BookPhone turns a raw folder of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, a
 
 Grab the latest signed APK from the [Releases](https://github.com/WoodyWizard/BookPhone/releases/latest) page:
 
-- **`BookPhone-v3.1.0-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
-- **`BookPhone-v3.1.0-armeabi-v7a.apk`** (~82 MB) - for 32-bit ARM Android devices.
-- **`BookPhone-v3.1.0-x86_64.apk`** (~103 MB) - for x86_64 tablets, Chromebooks, and emulators.
-- **`BookPhone-v3.1.0-universal.apk`** (~247 MB) - universal APK supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
+- **`BookPhone-v3.1.1-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
+- **`BookPhone-v3.1.1-armeabi-v7a.apk`** (~82 MB) - for 32-bit ARM Android devices.
+- **`BookPhone-v3.1.1-x86_64.apk`** (~103 MB) - for x86_64 tablets, Chromebooks, and emulators.
+- **`BookPhone-v3.1.1-universal.apk`** (~247 MB) - universal APK supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 
 ---
 

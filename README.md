@@ -184,6 +184,7 @@ BookPhone turns a raw folder of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, a
 - **Fast Indexing & Automatic Organization:** Multi-worker pull-queue indexing with zero-DOM streaming parsers (`FastTextExtractor`), tail-seek `.fb2` cover extraction, raw byte-stream `.fb2.zip` scanning, parallel SAF directory crawling, cached WebP thumbnails, bulk Room transactions, optional Android All Files Access, language buckets (`All` / `English` / `Russian` / `Other` with cross-language series preserved in both), edition folding (`FB2` + `EPUB` + `AI EN`), author alias unification, and duplicate hygiene cleanup.
 - **Instant Full-Text Search (SQLite FTS5 / FTS4):** Dedicated WAL search index (`bookphone_fts.db` v2) powered by an overlapped producer-consumer pipeline, zero-DOM / zero-image text extraction, `O(N)` incremental rowid tracking, and SQLite bulk ingest tuning so large collections index rapidly and search in milliseconds.
 - **Series Tracker & Missing-Volume Detector:** Overall cycle progress bar (`Read X of Y`), smart next-book CTA (`Continue #1` / `Start #2`), instant offline gap detection (`Missing #2`, `Missing #4`), ghost volume slots in the series timeline, plus optional FantLab / OpenLibrary bibliography radar.
+- **Personal Book Ratings (Library + Online) & Rating-Powered AI Taste Engine:** Rate any book on your phone (1-5 stars + optional short impression note on Book Detail and the final page of the reader) or search and rate any external book online via **OpenLibrary & FantLab** (with live cover art, clean genre tags, offline manual entry, and 1-tap inline rating on missing AI Curator & Series Radar volumes). Your 4-5 star favorites, 1-2 star dislikes, and personal notes directly steer **Library Taste DNA**, **AI Library Curator** roadmaps (and prevent re-suggesting already-rated books), and **Tonight's Pick**, plus unlock **Rating** sorting across your library and two-way ZIP/Syncthing sync.
 - **Collections (Manual + AI), Scale-Aware AI Library Curator & Taste DNA:** Build manual shelves and ordered reading vectors with step notes (100% offline), or launch the **AI Library Curator** with 7 built-in templates (`Philosophy & Ideas`, `English i+1 Ladder`, `Unread Hidden Gems`, `Short Weekend Reads`, `Sci-Fi & Fantasy`, `History & Science`, `Matches My DNA`) and freeform RU/EN questions. Scales cleanly to multi-thousand-book catalogs, keeps 80-90% of picks inside your own library with optional 1-2 missing-classic suggestions, and pairs with **Library Taste DNA** (instant local analytics + optional AI Portrait).
 - **Mood & Vibe Search ("Tonight's Pick"):** Offline keyword/vibe matcher + optional AI curator to pick what to read next.
 
@@ -217,7 +218,7 @@ BookPhone turns a raw folder of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, a
 
 ### 1-Tap Backup & Syncthing Merge Sync
 - **Portable ZIP Backup & Two-Way Folder Sync:** Export/restore `bookphone-backup-*.zip` or point BookPhone at any Syncthing / local folder for conflict-free newest-timestamp two-way merging (`bookphone-sync.zip`) across phones and tablets.
-- **Cross-Device Matching:** Matches books by content fingerprint and normalized `title|author` across progress, flashcards, contextual meanings, sentence translations, lookups, bookmarks, colored quotes, margin notes, paragraph edits, collections, Taste DNA, theories, chat history, and character voice casts.
+- **Cross-Device Matching:** Matches books by content fingerprint and normalized `title|author` across progress, ratings & review notes (both library & online rated books), flashcards, contextual meanings, sentence translations, lookups, bookmarks, colored quotes, margin notes, paragraph edits, collections, Taste DNA, theories, chat history, and character voice casts.
 
 ---
 
@@ -233,17 +234,17 @@ BookPhone turns a raw folder of `FB2`, `FB2.ZIP`, `EPUB`, `PDF`, `TXT`, `RTF`, a
 
 Grab the latest signed APK from the [Releases](https://github.com/WoodyWizard/BookPhone/releases/latest) page:
 
-- **`BookPhone-v3.1.1-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
-- **`BookPhone-v3.1.1-armeabi-v7a.apk`** (~82 MB) - for 32-bit ARM Android devices.
-- **`BookPhone-v3.1.1-x86_64.apk`** (~103 MB) - for x86_64 tablets, Chromebooks, and emulators.
-- **`BookPhone-v3.1.1-universal.apk`** (~247 MB) - universal APK supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
+- **`BookPhone-v3.2.0-arm64-v8a.apk`** (~97 MB) - recommended for modern 64-bit Android phones and tablets (includes offline EN/RU definitions & 2.45M Russian stress map).
+- **`BookPhone-v3.2.0-armeabi-v7a.apk`** (~82 MB) - for 32-bit ARM Android devices.
+- **`BookPhone-v3.2.0-x86_64.apk`** (~103 MB) - for x86_64 tablets, Chromebooks, and emulators.
+- **`BookPhone-v3.2.0-universal.apk`** (~247 MB) - universal APK supporting all Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 
 ---
 
 ## Tech Stack & Architecture
 
 - **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, Coil 3
-- **Persistence & Search:** Room SQLite (schema v9 with incremental migrations `1 -> 9`), dedicated WAL FTS5/FTS4 full-text index (`bookphone_fts.db`)
+- **Persistence & Search:** Room SQLite (schema v10 with incremental migrations `1 -> 10`), dedicated WAL FTS5/FTS4 full-text index (`bookphone_fts.db`)
 - **Offline ML & Audio:** `sherpa-onnx` (Kokoro-82M EN + Piper VITS FP32 RU with custom `RussianIpaG2p`), `AudioStreamProcessor` (lossless RMS trimming & persistent `AudioTrack`), `ImmersionAudioService` (`MediaSessionCompat` + `PARTIAL_WAKE_LOCK`), Google ML Kit On-Device Translation, gapless Android `TextToSpeech`
 - **Offline Lexical Data:** Open English WordNet 2026 (CC-BY 4.0) & Russian Wiktionary via `kaikki.org` (CC-BY-SA 4.0) for offline EN/RU definitions, `ё` restoration, and 2.45M stressed Russian wordforms
 - **Document Parsers:** Custom streaming parsers for `FB2` / `FB2.ZIP`, `EPUB` (with bilingual sidecar support), `PDF` (`PdfRenderer` + PDFBox reflow), `TXT`, `RTF`, `HTML`

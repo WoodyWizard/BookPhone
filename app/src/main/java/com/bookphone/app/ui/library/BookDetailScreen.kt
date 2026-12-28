@@ -615,6 +615,20 @@ fun BookDetailScreen(
                         }
                     }
 
+                    Spacer(Modifier.height(14.dp))
+
+                    // Personal 1-5 star rating + optional impression note for AI recommendations
+                    BookRatingCard(
+                        rating = currentBook.userRating,
+                        reviewNote = currentBook.userReviewNote,
+                        onRatingChanged = { newRating ->
+                            viewModel.rateLibraryBook(currentBook.id, newRating)
+                        },
+                        onSaveNote = { newNote ->
+                            viewModel.rateLibraryBook(currentBook.id, currentBook.userRating, newNote)
+                        }
+                    )
+
                     if (currentBook.language.equals("en", ignoreCase = true)) {
                         Spacer(Modifier.height(14.dp))
                         BookDetailCompassCard(

@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -156,6 +157,11 @@ fun LibraryScreen(
     val allBooksList by viewModel.allBooks.collectAsStateWithLifecycle()
     val localTasteDna by viewModel.localTasteDna.collectAsStateWithLifecycle()
     val tasteProfile by viewModel.tasteProfile.collectAsStateWithLifecycle()
+    val externalRatings by viewModel.externalRatings.collectAsStateWithLifecycle()
+    val externalRatingsByKey by viewModel.externalRatingsByKey.collectAsStateWithLifecycle()
+    val onlineSearchResults by viewModel.onlineSearchResults.collectAsStateWithLifecycle()
+    val isSearchingOnline by viewModel.isSearchingOnline.collectAsStateWithLifecycle()
+    val onlineSearchError by viewModel.onlineSearchError.collectAsStateWithLifecycle()
     val curatorDraft by viewModel.curatorDraft.collectAsStateWithLifecycle()
     val isCuratingRoadmap by viewModel.isCuratingRoadmap.collectAsStateWithLifecycle()
     val curatorError by viewModel.curatorError.collectAsStateWithLifecycle()
@@ -168,6 +174,9 @@ fun LibraryScreen(
     var showCuratorSheet by remember { mutableStateOf(false) }
     var showCreateCollectionDialog by remember { mutableStateOf(false) }
     var showTasteDnaSheet by remember { mutableStateOf(false) }
+    var showRatedBooksHub by remember { mutableStateOf(false) }
+    var ratedHubOpenMyRatings by remember { mutableStateOf(false) }
+    var quickRateTarget by remember { mutableStateOf<Triple<String, String, Pair<Int, String>>?>(null) }
     var openedCollectionId by remember { mutableStateOf<Long?>(null) }
     val activeTranslationJobs = remember(translationJobs) {
         translationJobs.values.sortedByDescending { it.startedAtMillis }
@@ -749,6 +758,9 @@ fun LibraryScreen(
                     val editionCounts = remember(foldedFilteredBooks) {
                         foldedFilteredBooks.associate { it.primary.id to it.editionCount }
                     }
+                    val effectiveRatings = remember(foldedFilteredBooks) {
+                        foldedFilteredBooks.associate { it.primary.id to it.effectiveRating }
+                    }
                     val showRail = bookSort in setOf(BookSortOption.TITLE, BookSortOption.AUTHOR) && primaryBooks.size >= 4
                     val letterIndices = remember(primaryBooks, bookSort, showRail) {
                         if (!showRail) emptyList()
@@ -762,7 +774,9 @@ fun LibraryScreen(
                         showLanguageAlways = languageFilter != LibraryLanguageFilter.ALL,
                         letterIndices = letterIndices,
                         editionCounts = editionCounts,
+                        effectiveRatings = effectiveRatings,
                         compassScores = compassScores,
+                        scrollResetKey = Triple(bookSort, sortAscending, languageFilter),
                         onOpenBookDetail = onOpenBookDetail
                     )
                 }
@@ -778,6 +792,10 @@ fun LibraryScreen(
                     onOpenAiCurator = { showCuratorSheet = true },
                     onCreateManualCollection = { showCreateCollectionDialog = true },
                     onOpenTasteDna = { showTasteDnaSheet = true },
+                    onOpenRatedBooksHub = { openMy ->
+                        ratedHubOpenMyRatings = openMy
+                        showRatedBooksHub = true
+                    },
                     onOpenCollection = { col -> openedCollectionId = col.id }
                 )
             }
@@ -898,6 +916,8 @@ fun LibraryScreen(
     if (showCuratorSheet) {
         LibraryCuratorSheet(
             totalBooksCount = allBooksCount,
+            totalRatedCount = localTasteDna.totalRatedCount,
+            externalRatingsByKey = externalRatingsByKey,
             draft = curatorDraft,
             isLoading = isCuratingRoadmap,
             errorMessage = curatorError,
@@ -909,6 +929,14 @@ fun LibraryScreen(
             onOpenBookDetail = { id ->
                 showCuratorSheet = false
                 onOpenBookDetail(id)
+            },
+            onRateMissingBook = { title, author, rating, note ->
+                quickRateTarget = Triple(title, author, rating to note)
+            },
+            onOpenRatedBooksHub = {
+                showCuratorSheet = false
+                ratedHubOpenMyRatings = false
+                showRatedBooksHub = true
             },
             onDismiss = {
                 viewModel.clearCuratorDraft()
@@ -934,7 +962,60 @@ fun LibraryScreen(
             aiError = tasteAiError,
             onGenerateAiPortrait = viewModel::generateAiTastePortrait,
             onCurateFromDna = { showCuratorSheet = true },
+            onOpenRatedBooksHub = {
+                ratedHubOpenMyRatings = true
+                showRatedBooksHub = true
+            },
             onDismiss = { showTasteDnaSheet = false }
+        )
+    }
+
+    if (showRatedBooksHub) {
+        RatedBooksHubSheet(
+            allBooks = allBooksList,
+            externalRatings = externalRatings,
+            onlineResults = onlineSearchResults,
+            isSearchingOnline = isSearchingOnline,
+            onlineError = onlineSearchError,
+            initialOpenMyRatings = ratedHubOpenMyRatings,
+            onSearchOnline = viewModel::searchBooksOnline,
+            onRateLibraryBook = { bId, r, n -> viewModel.rateLibraryBook(bId, r, n) },
+            onRateExternalBook = viewModel::rateExternalBook,
+            onDeleteExternalRating = viewModel::deleteExternalRating,
+            onOpenBookDetail = onOpenBookDetail,
+            onDismiss = {
+                viewModel.clearOnlineSearch()
+                showRatedBooksHub = false
+            }
+        )
+    }
+
+    quickRateTarget?.let { (mTitle, mAuthor, rPair) ->
+        QuickRateExternalDialog(
+            title = mTitle,
+            author = mAuthor,
+            initialRating = rPair.first,
+            initialNote = rPair.second,
+            source = "AI Curator",
+            onSave = { newRating, newNote ->
+                viewModel.rateExternalBook(
+                    title = mTitle,
+                    author = mAuthor,
+                    rating = newRating,
+                    reviewNote = newNote,
+                    source = "AI Curator"
+                )
+            },
+            onRemove = {
+                viewModel.rateExternalBook(
+                    title = mTitle,
+                    author = mAuthor,
+                    rating = 0,
+                    reviewNote = "",
+                    source = "AI Curator"
+                )
+            },
+            onDismiss = { quickRateTarget = null }
         )
     }
 
@@ -946,6 +1027,7 @@ fun LibraryScreen(
                 items = collectionItemsByCollection[col.id].orEmpty(),
                 booksById = booksById,
                 allBooks = allBooksList,
+                externalRatingsByKey = externalRatingsByKey,
                 onOpenBook = { id ->
                     openedCollectionId = null
                     onOpenBookDetail(id)
@@ -956,6 +1038,9 @@ fun LibraryScreen(
                 onRemoveItem = { itemId -> viewModel.removeCollectionItem(col.id, itemId) },
                 onMoveItem = { itemId, up -> viewModel.moveCollectionItem(col.id, itemId, up) },
                 onUpdateItemNote = { itemId, rat, tag -> viewModel.updateCollectionItemNote(col.id, itemId, rat, tag) },
+                onRateMissingBook = { title, author, rating, note ->
+                    quickRateTarget = Triple(title, author, rating to note)
+                },
                 onDeleteCollection = {
                     viewModel.deleteCollection(col.id)
                     openedCollectionId = null
@@ -1652,7 +1737,9 @@ fun BooksCollectionView(
     showLanguageAlways: Boolean = false,
     letterIndices: List<Pair<Char, Int>> = emptyList(),
     editionCounts: Map<Long, Int> = emptyMap(),
+    effectiveRatings: Map<Long, Int> = emptyMap(),
     compassScores: Map<Long, BookCompassScore> = emptyMap(),
+    scrollResetKey: Any = Unit,
     onOpenBookDetail: (Long) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1660,6 +1747,9 @@ fun BooksCollectionView(
 
     if (gridView) {
         val gridState: LazyGridState = rememberLazyGridState()
+        LaunchedEffect(scrollResetKey) {
+            if (books.isNotEmpty()) gridState.scrollToItem(0)
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(
                 state = gridState,
@@ -1679,6 +1769,7 @@ fun BooksCollectionView(
                         book = book,
                         showLanguageAlways = showLanguageAlways,
                         editionCount = editionCounts[book.id] ?: 1,
+                        displayRating = effectiveRatings[book.id] ?: book.userRating,
                         compassScore = compassScores[book.id],
                         onClick = { onOpenBookDetail(book.id) }
                     )
@@ -1694,6 +1785,9 @@ fun BooksCollectionView(
         }
     } else {
         val listState: LazyListState = rememberLazyListState()
+        LaunchedEffect(scrollResetKey) {
+            if (books.isNotEmpty()) listState.scrollToItem(0)
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
@@ -1711,6 +1805,7 @@ fun BooksCollectionView(
                         book = book,
                         showLanguageAlways = showLanguageAlways,
                         editionCount = editionCounts[book.id] ?: 1,
+                        displayRating = effectiveRatings[book.id] ?: book.userRating,
                         compassScore = compassScores[book.id],
                         onClick = { onOpenBookDetail(book.id) }
                     )
@@ -1734,6 +1829,7 @@ fun BookGridCard(
     modifier: Modifier = Modifier,
     showLanguageAlways: Boolean = false,
     editionCount: Int = 1,
+    displayRating: Int = book.userRating,
     compassScore: BookCompassScore? = null
 ) {
     Column(
@@ -1757,6 +1853,15 @@ fun BookGridCard(
                 modifier = Modifier.fillMaxWidth(),
                 compactText = true
             )
+            if (displayRating in 1..5) {
+                RatingBadgePill(
+                    rating = displayRating,
+                    darkOverlay = true,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 5.dp, top = 5.dp)
+                )
+            }
             if (compassScore != null && book.language.equals("en", ignoreCase = true)) {
                 val badgeBg = bucketAccentColor(compassScore.bucket)
                 Surface(
@@ -1816,6 +1921,7 @@ fun BookListRow(
     modifier: Modifier = Modifier,
     showLanguageAlways: Boolean = false,
     editionCount: Int = 1,
+    displayRating: Int = book.userRating,
     compassScore: BookCompassScore? = null
 ) {
     Surface(
@@ -1883,7 +1989,15 @@ fun BookListRow(
             }
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
-                StatusPill(status = book.readingStatus)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (displayRating in 1..5) {
+                        RatingBadgePill(rating = displayRating)
+                    }
+                    StatusPill(status = book.readingStatus)
+                }
                 if (book.progressPercent > 0.01f) {
                     Spacer(Modifier.height(4.dp))
                     Text(

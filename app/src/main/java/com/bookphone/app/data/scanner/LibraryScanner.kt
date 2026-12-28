@@ -282,7 +282,10 @@ class LibraryScanner(
                                                 translatedByModel = old.translatedByModel,
                                                 transformMode = old.transformMode,
                                                 coverPath = entity.coverPath ?: old.coverPath,
-                                                annotation = entity.annotation.ifBlank { old.annotation }
+                                                annotation = entity.annotation.ifBlank { old.annotation },
+                                                userRating = old.userRating,
+                                                userReviewNote = old.userReviewNote,
+                                                ratedAt = old.ratedAt
                                             )
                                         }
                                         synchronized(batchLock) {

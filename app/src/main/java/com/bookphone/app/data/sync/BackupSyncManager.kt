@@ -11,6 +11,7 @@ import com.bookphone.app.data.db.BookmarkEntity
 import com.bookphone.app.data.db.CharacterVoiceCastEntity
 import com.bookphone.app.data.db.CompanionChatMessageEntity
 import com.bookphone.app.data.db.ContextMeaningEntity
+import com.bookphone.app.data.db.ExternalBookRatingEntity
 import com.bookphone.app.data.db.GrammarAnalysisEntity
 import com.bookphone.app.data.db.LibraryTasteProfileEntity
 import com.bookphone.app.data.db.ParagraphEditEntity
@@ -168,6 +169,7 @@ class BackupSyncManager(
         val collections = database.collectionDao().getAllCollectionsSync()
         val collectionItems = database.collectionDao().getAllItemsSync().groupBy { it.collectionId }
         val tasteProfile = database.collectionDao().getTasteProfileSync()
+        val externalRatings = database.externalRatingDao().getAllSync()
         val prefs = preferences.settings.value
 
         val root = JSONObject().apply {
@@ -186,7 +188,9 @@ class BackupSyncManager(
                 for (b in books) {
                     if (b.progressPercent <= 0f &&
                         b.readingStatus == ReadingStatus.UNREAD &&
-                        b.lastReadAt == 0L
+                        b.lastReadAt == 0L &&
+                        b.userRating == 0 &&
+                        b.userReviewNote.isBlank()
                     ) continue
                     put(JSONObject().apply {
                         put("key", portableBookKey(b))
@@ -201,6 +205,9 @@ class BackupSyncManager(
                         put("totalChapters", b.totalChapters)
                         put("totalPages", b.totalPages)
                         put("lastReadAt", b.lastReadAt)
+                        put("userRating", b.userRating)
+                        put("userReviewNote", b.userReviewNote)
+                        put("ratedAt", b.ratedAt)
                     })
                 }
             })
@@ -409,6 +416,24 @@ class BackupSyncManager(
                     put("updatedAt", tasteProfile.updatedAt)
                 })
             }
+            put("externalBookRatings", JSONArray().apply {
+                for (r in externalRatings) {
+                    put(JSONObject().apply {
+                        put("normalizedKey", r.normalizedKey)
+                        put("title", r.title)
+                        put("author", r.author)
+                        if (r.year != null) put("year", r.year)
+                        put("genres", r.genres)
+                        put("language", r.language)
+                        put("coverUrl", r.coverUrl)
+                        put("source", r.source)
+                        put("rating", r.rating)
+                        put("reviewNote", r.reviewNote)
+                        put("createdAt", r.createdAt)
+                        put("updatedAt", r.updatedAt)
+                    })
+                }
+            })
         }
         root.toString(2)
     }
@@ -436,18 +461,26 @@ class BackupSyncManager(
             val inLastRead = obj.optLong("lastReadAt", 0L)
             val inProgress = obj.optDouble("progressPercent", 0.0).toFloat()
             val inStatus = obj.optString("readingStatus", ReadingStatus.UNREAD)
+            val inRating = obj.optInt("userRating", 0).coerceIn(0, 5)
+            val inReviewNote = obj.optString("userReviewNote", "")
+            val inRatedAt = obj.optLong("ratedAt", 0L)
 
             val progressWins = shouldIncomingProgressWin(
                 local.lastReadAt, local.progressPercent, local.readingStatus,
                 inLastRead, inProgress, inStatus
             )
+            val ratingWins = (inRatedAt > local.ratedAt) ||
+                (local.ratedAt == 0L && local.userRating == 0 && inRating > 0)
             val updated = local.copy(
                 readingStatus = if (progressWins) inStatus else local.readingStatus,
                 progressPercent = if (progressWins) inProgress else local.progressPercent,
                 currentChapterIndex = if (progressWins) obj.optInt("currentChapterIndex", local.currentChapterIndex) else local.currentChapterIndex,
                 currentPageIndex = if (progressWins) obj.optInt("currentPageIndex", local.currentPageIndex) else local.currentPageIndex,
                 currentCharOffset = if (progressWins) obj.optInt("currentCharOffset", local.currentCharOffset) else local.currentCharOffset,
-                lastReadAt = maxOf(local.lastReadAt, inLastRead)
+                lastReadAt = maxOf(local.lastReadAt, inLastRead),
+                userRating = if (ratingWins) inRating else local.userRating,
+                userReviewNote = if (ratingWins) inReviewNote else local.userReviewNote,
+                ratedAt = if (ratingWins) maxOf(inRatedAt, local.ratedAt) else local.ratedAt
             )
             if (updated != local) {
                 database.bookDao().updateBook(updated)
@@ -842,6 +875,37 @@ class BackupSyncManager(
                         bookCountSnapshot = tp.optInt("bookCountSnapshot", 0),
                         modelId = tp.optString("modelId"),
                         updatedAt = ts
+                    )
+                )
+            }
+        }
+
+        // 12. Merge Online / External Book Ratings (newest updatedAt wins per normalizedKey)
+        val extArr = root.optJSONArray("externalBookRatings") ?: JSONArray()
+        for (i in 0 until extArr.length()) {
+            val obj = extArr.optJSONObject(i) ?: continue
+            val normKey = obj.optString("normalizedKey").trim()
+            val title = obj.optString("title").trim()
+            val rating = obj.optInt("rating", 0).coerceIn(0, 5)
+            if (normKey.isBlank() || title.isBlank() || rating <= 0) continue
+            val inUpd = obj.optLong("updatedAt", System.currentTimeMillis())
+            val prev = database.externalRatingDao().findByKey(normKey)
+            if (prev == null || inUpd > prev.updatedAt) {
+                database.externalRatingDao().upsert(
+                    ExternalBookRatingEntity(
+                        id = prev?.id ?: 0L,
+                        normalizedKey = normKey,
+                        title = title,
+                        author = obj.optString("author").trim(),
+                        year = obj.optInt("year", 0).takeIf { it in 1400..2100 },
+                        genres = obj.optString("genres"),
+                        language = obj.optString("language", "unknown"),
+                        coverUrl = obj.optString("coverUrl"),
+                        source = obj.optString("source", "Manual"),
+                        rating = rating,
+                        reviewNote = obj.optString("reviewNote"),
+                        createdAt = prev?.createdAt ?: obj.optLong("createdAt", inUpd),
+                        updatedAt = inUpd
                     )
                 )
             }

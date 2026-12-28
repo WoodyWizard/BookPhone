@@ -3,6 +3,7 @@ package com.bookphone.app.data.smartlib
 import com.bookphone.app.data.booktranslate.OpenAiCompatClient
 import com.bookphone.app.data.db.BookEntity
 import com.bookphone.app.data.db.BookFormat
+import com.bookphone.app.data.db.ExternalBookRatingEntity
 import com.bookphone.app.data.db.ReadingStatus
 import com.bookphone.app.data.prefs.AiTranslatorConfig
 import org.json.JSONArray
@@ -75,6 +76,8 @@ data class FoldedBookEntry(
 ) {
     val editionCount: Int get() = editions.size
     val isFolded: Boolean get() = editions.size > 1
+    val effectiveRating: Int get() = editions.maxOfOrNull { it.userRating } ?: primary.userRating
+    val effectiveRatedAt: Long get() = editions.maxOfOrNull { it.ratedAt } ?: primary.ratedAt
     val formatsLabel: String
         get() = editions.map { it.format.replace('_', '.') }.distinct().joinToString(" · ")
     val languagesLabel: String
@@ -518,8 +521,10 @@ object LibraryIntelligence {
         lengthPreference: LengthPreference = LengthPreference.ANY,
         languageCode: String? = null,
         scope: ConciergeScope = ConciergeScope.ALL,
-        limit: Int = 20
+        limit: Int = 20,
+        externalRatings: List<ExternalBookRatingEntity> = emptyList()
     ): List<VibeMatch> {
+        val ratingProfile = LibraryCuratorEngine.buildRatingTasteProfile(books, externalRatings)
         val folded = foldEditions(books, preferredLanguage = languageCode).map { it.primary }
         val pool = folded.filter { b ->
             val langOk = languageCode.isNullOrBlank() || b.language.equals(languageCode, ignoreCase = true)
@@ -593,9 +598,29 @@ object LibraryIntelligence {
                 score -= 1.2f
             }
 
+            // Personal star-rating taste boost / avoidance (from both device library & online rated books)
+            var ratingReasonTag: String? = null
+            if (ratingProfile.totalCount > 0) {
+                val surname = extractAuthorSurnameKey(book.authorNormalized)
+                val affinity = ratingProfile.authorAffinityBySurname[surname] ?: 0f
+                if (affinity >= 5f) {
+                    score += if (hasQuery) 1.8f else 2.8f
+                    if (book.userRating == 0) ratingReasonTag = "Loved author"
+                } else if (affinity <= -5f) {
+                    score -= 3.2f
+                }
+                if (ratingProfile.lovedGenres.any { haystackGenres.contains(it) }) {
+                    score += 1.0f
+                }
+                if (book.userRating in 1..2 && scope != ConciergeScope.ALL) {
+                    score -= 4.5f
+                }
+            }
+
             val hoursLabel = if (hours < 1f) "<1h read" else "~${hours.roundToInt()}h read"
             val genreLabel = book.genres.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(2).joinToString(" · ")
             val reasonParts = buildList {
+                if (ratingReasonTag != null) add(ratingReasonTag)
                 if (genreLabel.isNotBlank()) add(genreLabel)
                 else if (matchedTags.isNotEmpty()) add("Matches: ${matchedTags.joinToString(", ")}")
                 if (!book.seriesName.isNullOrBlank() && book.seriesIndex == 1f) add("Series opener")
@@ -656,24 +681,36 @@ object LibraryIntelligence {
     suspend fun enhanceTonightsPickWithAi(
         candidates: List<VibeMatch>,
         moodPrompt: String,
-        config: AiTranslatorConfig
+        config: AiTranslatorConfig,
+        ratingTasteContext: String = ""
     ): List<VibeMatch> {
         if (!config.isConfigured || candidates.isEmpty()) return candidates.take(3)
         val topPool = candidates.take(12)
         val catalogText = topPool.mapIndexed { idx, match ->
             val b = match.book
             val blurb = (b.annotation.ifBlank { b.openingSnippet }).replace('\n', ' ').take(180)
-            "[$idx] \"${b.title}\" by ${b.authorNormalized} | Lang: ${b.language.uppercase(Locale.ROOT)} | Genres: ${b.genres.ifBlank { "General" }} | ${match.reason} | Blurb: $blurb"
+            val ratingTag = if (b.userRating in 1..5) " | Rated ${b.userRating}/5" else ""
+            "[$idx] \"${b.title}\" by ${b.authorNormalized} | Lang: ${b.language.uppercase(Locale.ROOT)} | Genres: ${b.genres.ifBlank { "General" }}$ratingTag | ${match.reason} | Blurb: $blurb"
         }.joinToString("\n")
 
         val systemPrompt = """
             You are a tasteful personal librarian helping a reader choose a book from THEIR OWN library tonight.
-            Pick the best 3 books matching the reader's mood. Return ONLY valid JSON:
+            Pick the best 3 books matching the reader's mood AND personal rating taste (if provided, honor their 4-5/5 favorites and avoid 1-2/5 turnoffs).
+            Return ONLY valid JSON:
             {"picks":[{"index":0,"pitch":"One vivid, spoiler-free sentence explaining why this fits tonight's mood."}]}
             Write the pitch in natural English. Keep each pitch under 150 characters. Never invent books not in the list.
         """.trimIndent()
 
-        val userPrompt = "Reader mood: ${moodPrompt.ifBlank { "Something captivating and memorable" }}\n\nLibrary candidates:\n$catalogText"
+        val userPrompt = buildString {
+            appendLine("Reader mood: ${moodPrompt.ifBlank { "Something captivating and memorable" }}")
+            if (ratingTasteContext.isNotBlank()) {
+                appendLine()
+                appendLine(ratingTasteContext)
+            }
+            appendLine()
+            appendLine("Library candidates:")
+            append(catalogText)
+        }
 
         val result = OpenAiCompatClient.chatCompletion(
             baseUrl = config.baseUrl,

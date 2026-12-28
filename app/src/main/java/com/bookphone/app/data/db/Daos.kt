@@ -239,6 +239,9 @@ interface BookDao {
     @Query("UPDATE books SET readingStatus = :status WHERE id = :bookId")
     suspend fun updateReadingStatus(bookId: Long, status: String)
 
+    @Query("UPDATE books SET userRating = :rating, userReviewNote = :note, ratedAt = :ratedAt WHERE id = :bookId")
+    suspend fun updateBookRating(bookId: Long, rating: Int, note: String, ratedAt: Long)
+
     @Query(
         """
         UPDATE books
@@ -673,4 +676,26 @@ interface CollectionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTasteProfile(profile: LibraryTasteProfileEntity)
+}
+
+@Dao
+interface ExternalRatingDao {
+
+    @Query("SELECT * FROM external_book_ratings ORDER BY rating DESC, updatedAt DESC")
+    fun observeAll(): Flow<List<ExternalBookRatingEntity>>
+
+    @Query("SELECT * FROM external_book_ratings ORDER BY rating DESC, updatedAt DESC")
+    suspend fun getAllSync(): List<ExternalBookRatingEntity>
+
+    @Query("SELECT * FROM external_book_ratings WHERE normalizedKey = :normalizedKey LIMIT 1")
+    suspend fun findByKey(normalizedKey: String): ExternalBookRatingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ExternalBookRatingEntity): Long
+
+    @Query("DELETE FROM external_book_ratings WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM external_book_ratings WHERE normalizedKey = :normalizedKey")
+    suspend fun deleteByKey(normalizedKey: String)
 }

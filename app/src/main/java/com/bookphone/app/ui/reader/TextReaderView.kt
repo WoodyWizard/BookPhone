@@ -52,6 +52,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -144,6 +146,8 @@ fun TextReaderView(
     translatingCurtainBlock: Int? = null,
     chapterHighlights: Map<Int, QuoteHighlightEntity> = emptyMap(),
     nextBookInSeries: BookEntity?,
+    bookRating: Int = 0,
+    onRateBook: (Int) -> Unit = {},
     pageTurnCommand: Int,
     onPositionChanged: (chapterIndex: Int, pageInChapter: Int, totalPages: Int, charOffset: Int) -> Unit,
     onVisibleBlocksChanged: (List<Int>) -> Unit = {},
@@ -189,6 +193,8 @@ fun TextReaderView(
             translatingCurtainBlock = translatingCurtainBlock,
             chapterHighlights = chapterHighlights,
             nextBookInSeries = nextBookInSeries,
+            bookRating = bookRating,
+            onRateBook = onRateBook,
             onPositionChanged = onPositionChanged,
             onVisibleBlocksChanged = onVisibleBlocksChanged,
             onRequestChapter = onRequestChapter,
@@ -456,7 +462,8 @@ fun TextReaderView(
                         },
                         label = "reader_page_turn"
                     ) { (animChIdx, animPageIdx, animPage) ->
-                        val pageScrollModifier = if (bilingualPeekMode || settings.showChapterIntroCard || settings.showChapterDebriefCard) {
+                        val isFinalPageOfBook = animChIdx == document.chapters.lastIndex && animPageIdx == pages.lastIndex
+                        val pageScrollModifier = if (bilingualPeekMode || settings.showChapterIntroCard || settings.showChapterDebriefCard || isFinalPageOfBook) {
                             Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
@@ -525,15 +532,23 @@ fun TextReaderView(
                                 )
                             }
 
-                            // End-of-book next-in-series prompt on final page
+                            // End-of-book quick rating + next-in-series prompt on final page
                             val isFinalPage = animChIdx == document.chapters.lastIndex && animPageIdx == pages.lastIndex
-                            if (isFinalPage && nextBookInSeries != null) {
-                                Spacer(Modifier.height(20.dp))
-                                NextInSeriesBanner(
-                                    nextBook = nextBookInSeries,
+                            if (isFinalPage) {
+                                Spacer(Modifier.height(18.dp))
+                                EndOfBookRatingBanner(
+                                    rating = bookRating,
                                     palette = palette,
-                                    onOpen = { onOpenNextBookInSeries(nextBookInSeries.id) }
+                                    onRate = onRateBook
                                 )
+                                if (nextBookInSeries != null) {
+                                    Spacer(Modifier.height(14.dp))
+                                    NextInSeriesBanner(
+                                        nextBook = nextBookInSeries,
+                                        palette = palette,
+                                        onOpen = { onOpenNextBookInSeries(nextBookInSeries.id) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -618,6 +633,8 @@ private fun ScrollChapterReaderView(
     translatingCurtainBlock: Int? = null,
     chapterHighlights: Map<Int, QuoteHighlightEntity> = emptyMap(),
     nextBookInSeries: BookEntity?,
+    bookRating: Int = 0,
+    onRateBook: (Int) -> Unit = {},
     onPositionChanged: (Int, Int, Int, Int) -> Unit,
     onVisibleBlocksChanged: (List<Int>) -> Unit = {},
     onRequestChapter: (Int, Boolean) -> Unit,
@@ -969,13 +986,21 @@ private fun ScrollChapterReaderView(
                         }
                     }
                 }
-                if (chapterIndex == document.chapters.lastIndex && nextBookInSeries != null) {
+                if (chapterIndex == document.chapters.lastIndex) {
                     Spacer(Modifier.height(16.dp))
-                    NextInSeriesBanner(
-                        nextBook = nextBookInSeries,
+                    EndOfBookRatingBanner(
+                        rating = bookRating,
                         palette = palette,
-                        onOpen = { onOpenNextBookInSeries(nextBookInSeries.id) }
+                        onRate = onRateBook
                     )
+                    if (nextBookInSeries != null) {
+                        Spacer(Modifier.height(14.dp))
+                        NextInSeriesBanner(
+                            nextBook = nextBookInSeries,
+                            palette = palette,
+                            onOpen = { onOpenNextBookInSeries(nextBookInSeries.id) }
+                        )
+                    }
                 }
             }
         }
@@ -1796,6 +1821,62 @@ private fun OriginalCurtainCard(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EndOfBookRatingBanner(
+    rating: Int,
+    palette: ReaderPalette,
+    onRate: (Int) -> Unit
+) {
+    val gold = if (palette.isDark) Color(0xFFE6B655) else Color(0xFFC48212)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = palette.cardBg,
+        border = BorderStroke(1.dp, if (rating > 0) gold.copy(alpha = 0.45f) else palette.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (rating > 0) "RATED $rating / 5" else "FINISHED THIS BOOK?",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (rating > 0) gold else palette.accent
+                )
+                Text(
+                    text = "Trains AI picks",
+                    fontSize = 11.sp,
+                    color = palette.secondaryText
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (star in 1..5) {
+                    val filled = star <= rating
+                    Icon(
+                        imageVector = if (filled) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = "Rate $star stars",
+                        tint = if (filled) gold else palette.secondaryText.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onRate(if (star == rating) 0 else star) }
+                            .padding(2.dp)
+                    )
                 }
             }
         }

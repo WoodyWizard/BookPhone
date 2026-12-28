@@ -75,7 +75,11 @@ data class BookEntity(
     val publicationYear: Int? = null,
     val originalTitle: String? = null,
     val openingSnippet: String = "",
-    val transformMode: String? = null
+    val transformMode: String? = null,
+    // v3.2 Personal Book Ratings & AI Taste Feedback
+    val userRating: Int = 0, // 0 = unrated, 1..5 stars
+    val userReviewNote: String = "",
+    val ratedAt: Long = 0L
 )
 
 @Fts4(contentEntity = BookEntity::class)
@@ -491,6 +495,31 @@ data class LibraryTasteProfileEntity(
     val blindSpotsJson: String = "[]",
     val bookCountSnapshot: Int = 0,
     val modelId: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "external_book_ratings",
+    indices = [
+        Index(value = ["normalizedKey"], unique = true),
+        Index(value = ["rating"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class ExternalBookRatingEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val normalizedKey: String,
+    val title: String,
+    val author: String,
+    val year: Int? = null,
+    val genres: String = "",
+    val language: String = "unknown",
+    val coverUrl: String = "",
+    val source: String = "Manual", // OpenLibrary | FantLab | AI Curator | Series Radar | Manual
+    val rating: Int = 0, // 1..5 stars
+    val reviewNote: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
 

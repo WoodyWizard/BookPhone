@@ -16,6 +16,7 @@ import com.bookphone.app.data.db.AuthorSummary
 import com.bookphone.app.data.db.BookCollectionEntity
 import com.bookphone.app.data.db.BookCollectionItemEntity
 import com.bookphone.app.data.db.BookEntity
+import com.bookphone.app.data.db.ExternalBookRatingEntity
 import com.bookphone.app.data.db.LibraryTasteProfileEntity
 import com.bookphone.app.data.db.ReadingStatus
 import com.bookphone.app.data.db.ScanRootEntity
@@ -43,6 +44,7 @@ import com.bookphone.app.data.smartlib.LibraryHygieneReport
 import com.bookphone.app.data.smartlib.LibraryIntelligence
 import com.bookphone.app.data.smartlib.LocalTasteDna
 import com.bookphone.app.data.smartlib.MetadataEnricher
+import com.bookphone.app.data.smartlib.OnlineBookCandidate
 import com.bookphone.app.data.smartlib.ReadingVibe
 import com.bookphone.app.data.smartlib.SeriesTrackerEngine
 import com.bookphone.app.data.smartlib.VibeMatch
@@ -89,6 +91,7 @@ enum class LibraryLanguageFilter(val code: String?, val label: String) {
 enum class BookSortOption(val label: String) {
     TITLE("Title"),
     AUTHOR("Author"),
+    RATING("Rating"),
     I_PLUS_1("i+1 Match"),
     ADDED_AT("Date Added"),
     LAST_READ("Recently Read"),
@@ -156,6 +159,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val scanRootDao = app.database.scanRootDao()
     private val companionDao = app.database.companionDao()
     private val collectionDao = app.database.collectionDao()
+    private val externalRatingDao = app.database.externalRatingDao()
     private val quoteHighlightDao = app.database.quoteHighlightDao()
     private val scanner = app.scanner
     val lexicalCompass = app.lexicalCompassEngine
@@ -204,6 +208,23 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val tasteProfile: StateFlow<LibraryTasteProfileEntity?> = collectionDao.observeTasteProfile()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val externalRatings: StateFlow<List<ExternalBookRatingEntity>> = externalRatingDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val externalRatingsByKey: StateFlow<Map<String, ExternalBookRatingEntity>> = externalRatings
+        .map { list -> list.associateBy { it.normalizedKey } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val _onlineSearchResults = MutableStateFlow<List<OnlineBookCandidate>>(emptyList())
+    val onlineSearchResults: StateFlow<List<OnlineBookCandidate>> = _onlineSearchResults.asStateFlow()
+
+    private val _isSearchingOnline = MutableStateFlow(false)
+    val isSearchingOnline: StateFlow<Boolean> = _isSearchingOnline.asStateFlow()
+
+    private val _onlineSearchError = MutableStateFlow<String?>(null)
+    val onlineSearchError: StateFlow<String?> = _onlineSearchError.asStateFlow()
+
     val allQuotes = quoteHighlightDao.observeAllHighlights()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -211,13 +232,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         allBooks,
         allQuotes,
         vocabDao.observeTotalCount(),
-        readerSettings
-    ) { books, quotes, vocabCount, st ->
+        readerSettings,
+        externalRatings
+    ) { books, quotes, vocabCount, st, extRatings ->
         LibraryCuratorEngine.computeLocalTasteDna(
             allBooks = books,
             quotes = quotes,
             vocabCardsCount = vocabCount,
-            estimatedVocabSize = st.estimatedVocabSize
+            estimatedVocabSize = st.estimatedVocabSize,
+            externalRatings = extRatings
         )
     }
         .flowOn(Dispatchers.Default)
@@ -506,12 +529,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val foldedFilteredBooks: StateFlow<List<FoldedBookEntry>> = combine(
         filteredBooks,
         _foldEditions,
-        _languageFilter
-    ) { books, fold, lang ->
-        if (!fold) {
+        _languageFilter,
+        _bookSort,
+        _sortAscending
+    ) { books, fold, lang, sort, asc ->
+        val entries = if (!fold) {
             books.map { FoldedBookEntry(it, listOf(it)) }
         } else {
             LibraryIntelligence.foldEditions(books, preferredLanguage = lang.code)
+        }
+        if (sort == BookSortOption.RATING) {
+            val cmp = compareBy<FoldedBookEntry> { it.effectiveRating }
+                .thenBy { it.effectiveRatedAt }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.primary.title }
+            entries.sortedWith(if (asc) cmp else cmp.reversed())
+        } else {
+            entries
         }
     }
         .flowOn(Dispatchers.Default)
@@ -530,8 +563,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         allBooks,
         _searchQuery,
         _searchMode,
-        _languageFilter
-    ) { books, query, mode, lang ->
+        _languageFilter,
+        externalRatings
+    ) { books, query, mode, lang, extRatings ->
         if (mode != LibrarySearchMode.VIBE || query.trim().length < 2) {
             emptyList()
         } else {
@@ -540,7 +574,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 query = query,
                 languageCode = lang.code,
                 scope = ConciergeScope.ALL,
-                limit = 25
+                limit = 25,
+                externalRatings = extRatings
             )
         }
     }
@@ -790,7 +825,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             lengthPreference = state.selectedLength,
             languageCode = state.selectedLanguage,
             scope = state.selectedScope,
-            limit = 18
+            limit = 18,
+            externalRatings = externalRatings.value
         )
         val picks = if (shuffleOffset > 0 && scored.size > 3) {
             val rotated = scored.drop(shuffleOffset % scored.size) + scored.take(shuffleOffset % scored.size)
@@ -817,14 +853,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 lengthPreference = state.selectedLength,
                 languageCode = state.selectedLanguage,
                 scope = state.selectedScope,
-                limit = 12
+                limit = 12,
+                externalRatings = externalRatings.value
             )
+            val ratingTasteCtx = LibraryCuratorEngine
+                .buildRatingTasteProfile(allBooks.value, externalRatings.value)
+                .formatPromptBlock(maxLoved = 8, maxDisliked = 5)
             val moodDesc = buildString {
                 if (state.selectedVibe != ReadingVibe.ANY) append(state.selectedVibe.label).append(" (${state.selectedVibe.description}). ")
                 if (state.selectedLength != LengthPreference.ANY) append("Length: ${state.selectedLength.label}. ")
                 if (state.moodNote.isNotBlank()) append(state.moodNote)
             }.trim()
-            val aiPicks = LibraryIntelligence.enhanceTonightsPickWithAi(candidates, moodDesc, cfg)
+            val aiPicks = LibraryIntelligence.enhanceTonightsPickWithAi(candidates, moodDesc, cfg, ratingTasteCtx)
             _tonightsPick.value = _tonightsPick.value.copy(
                 picks = aiPicks,
                 isAiCurating = false,
@@ -913,6 +953,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     status = dup.readingStatus
                 )
             }
+            if (dup.userRating > 0 && (keep.userRating == 0 || dup.ratedAt > keep.ratedAt)) {
+                bookDao.updateBookRating(
+                    bookId = keepId,
+                    rating = dup.userRating,
+                    note = dup.userReviewNote.ifBlank { keep.userReviewNote },
+                    ratedAt = maxOf(dup.ratedAt, keep.ratedAt)
+                )
+            }
             bookDao.deleteByIds(listOf(duplicateId))
             _statusBannerMessage.value = "Merged duplicate into \"${keep.title}\""
         }
@@ -958,6 +1006,106 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             bookDao.updateReadingStatus(bookId, status)
         }
+    }
+
+    // ---- v3.2 Personal Book Ratings (Library + Online / External) ----
+
+    fun rateLibraryBook(bookId: Long, rating: Int, note: String? = null) {
+        val clamped = rating.coerceIn(0, 5)
+        viewModelScope.launch(Dispatchers.IO) {
+            val cur = bookDao.getBookById(bookId) ?: return@launch
+            val finalNote = if (clamped == 0 && note == null) "" else (note ?: cur.userReviewNote)
+            val ts = if (clamped > 0 || finalNote.isNotBlank()) System.currentTimeMillis() else 0L
+            bookDao.updateBookRating(bookId, clamped, finalNote.trim(), ts)
+        }
+    }
+
+    fun rateExternalBook(
+        title: String,
+        author: String,
+        rating: Int,
+        reviewNote: String = "",
+        year: Int? = null,
+        genres: String = "",
+        language: String = "unknown",
+        coverUrl: String = "",
+        source: String = "Online"
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return
+        val cleanAuthor = author.trim().ifBlank { "Unknown Author" }
+        val key = MetadataEnricher.canonicalExternalKey(cleanTitle, cleanAuthor)
+        if (key.isBlank()) return
+        val clamped = rating.coerceIn(0, 5)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            // If this book is actually in the user's device library, rate the library entry directly
+            val matchingLocal = allBooks.value.firstOrNull {
+                MetadataEnricher.canonicalExternalKey(it.title, it.authorNormalized) == key
+            }
+            if (matchingLocal != null) {
+                val ts = if (clamped > 0 || reviewNote.isNotBlank()) System.currentTimeMillis() else 0L
+                bookDao.updateBookRating(matchingLocal.id, clamped, reviewNote.trim(), ts)
+                externalRatingDao.deleteByKey(key)
+                return@launch
+            }
+
+            if (clamped == 0) {
+                externalRatingDao.deleteByKey(key)
+                return@launch
+            }
+
+            val existing = externalRatingDao.findByKey(key)
+            val now = System.currentTimeMillis()
+            externalRatingDao.upsert(
+                ExternalBookRatingEntity(
+                    id = existing?.id ?: 0L,
+                    normalizedKey = key,
+                    title = cleanTitle,
+                    author = cleanAuthor,
+                    year = year ?: existing?.year,
+                    genres = genres.trim().ifBlank { existing?.genres.orEmpty() },
+                    language = language.takeIf { it != "unknown" } ?: existing?.language ?: "unknown",
+                    coverUrl = coverUrl.trim().ifBlank { existing?.coverUrl.orEmpty() },
+                    source = source.ifBlank { existing?.source ?: "Online" },
+                    rating = clamped,
+                    reviewNote = reviewNote.trim(),
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    fun deleteExternalRating(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            externalRatingDao.deleteById(id)
+        }
+    }
+
+    fun searchBooksOnline(query: String) {
+        if (_isSearchingOnline.value) return
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        viewModelScope.launch {
+            _isSearchingOnline.value = true
+            _onlineSearchError.value = null
+            val res = MetadataEnricher.searchBooksOnline(trimmed)
+            res.onSuccess { list ->
+                _onlineSearchResults.value = list
+                if (list.isEmpty()) {
+                    _onlineSearchError.value = "No matches found online. You can still add it manually."
+                }
+            }.onFailure { err ->
+                _onlineSearchError.value = err.message ?: "Online search failed"
+            }
+            _isSearchingOnline.value = false
+        }
+    }
+
+    fun clearOnlineSearch() {
+        _onlineSearchResults.value = emptyList()
+        _onlineSearchError.value = null
     }
 
     fun updateBookMetadata(
@@ -1153,6 +1301,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             _curatorError.value = null
             val res = libraryCurator.curateRoadmap(
                 allBooks = allBooks.value,
+                externalRatings = externalRatings.value,
                 compassScores = compassScores.value,
                 quotes = allQuotes.value,
                 tasteDna = localTasteDna.value,
@@ -1193,6 +1342,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             _tasteAiError.value = null
             val res = libraryCurator.generateAiTastePortrait(
                 allBooks = allBooks.value,
+                externalRatings = externalRatings.value,
                 quotes = allQuotes.value,
                 dna = localTasteDna.value,
                 config = aiConfigPreferences.config.value
@@ -1254,6 +1404,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 BookSortOption.AUTHOR -> compareBy<BookEntity, String>(String.CASE_INSENSITIVE_ORDER) { it.authorSortKey }
                     .thenBy(String.CASE_INSENSITIVE_ORDER) { it.seriesName ?: "" }
                     .thenBy { it.seriesIndex ?: Float.MAX_VALUE }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                BookSortOption.RATING -> compareBy<BookEntity> { it.userRating }
+                    .thenBy { it.ratedAt }
                     .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
                 BookSortOption.I_PLUS_1 -> compareBy<BookEntity> {
                     compassScores[it.id]?.sweetSpotDistance ?: 999f

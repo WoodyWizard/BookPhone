@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +57,7 @@ import com.bookphone.app.data.db.BookEntity
 import com.bookphone.app.data.db.ReadingStatus
 import com.bookphone.app.data.db.SeriesBibliographyEntity
 import com.bookphone.app.data.smartlib.LibraryIntelligence
+import com.bookphone.app.data.smartlib.MetadataEnricher
 import com.bookphone.app.data.smartlib.SeriesTrackerEngine
 import com.bookphone.app.ui.theme.BookCoverArt
 import com.bookphone.app.ui.theme.LiterataFontFamily
@@ -122,8 +124,10 @@ fun SeriesDetailScreen(
         viewModel.observeSeriesBibliography(seriesName, authorName)
     }
     val bibliography by bibliographyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val externalRatingsByKey by viewModel.externalRatingsByKey.collectAsStateWithLifecycle()
     val isFetchingRadar by viewModel.fetchingSeriesRadar.collectAsStateWithLifecycle()
     val radarMessage by viewModel.seriesRadarMessage.collectAsStateWithLifecycle()
+    var rateGhostTarget by remember { mutableStateOf<SeriesTimelineItem.MissingGhost?>(null) }
 
     val timelineItems = remember(books, allSeriesBooks, bibliography) {
         buildSeriesTimeline(books = books, allOwnedInSeries = allSeriesBooks, bibliography = bibliography)
@@ -319,11 +323,53 @@ fun SeriesDetailScreen(
                         )
                     }
                     is SeriesTimelineItem.MissingGhost -> {
-                        MissingVolumeGhostRow(item = entry)
+                        val key = MetadataEnricher.canonicalExternalKey(entry.title, authorName)
+                        val existingExt = externalRatingsByKey[key]
+                        MissingVolumeGhostRow(
+                            item = entry,
+                            existingRating = existingExt?.rating ?: 0,
+                            onRateClick = if (entry.source != "Local Gap Radar") {
+                                { rateGhostTarget = entry }
+                            } else null
+                        )
                     }
                 }
             }
         }
+    }
+
+    rateGhostTarget?.let { ghost ->
+        val key = MetadataEnricher.canonicalExternalKey(ghost.title, authorName)
+        val existing = externalRatingsByKey[key]
+        QuickRateExternalDialog(
+            title = ghost.title,
+            author = authorName,
+            initialRating = existing?.rating ?: 0,
+            initialNote = existing?.reviewNote.orEmpty(),
+            year = ghost.year,
+            source = ghost.source,
+            onSave = { rating, note ->
+                viewModel.rateExternalBook(
+                    title = ghost.title,
+                    author = authorName,
+                    rating = rating,
+                    reviewNote = note,
+                    year = ghost.year,
+                    source = ghost.source
+                )
+            },
+            onRemove = {
+                viewModel.rateExternalBook(
+                    title = ghost.title,
+                    author = authorName,
+                    rating = 0,
+                    reviewNote = "",
+                    year = ghost.year,
+                    source = ghost.source
+                )
+            },
+            onDismiss = { rateGhostTarget = null }
+        )
     }
 }
 
@@ -405,7 +451,11 @@ private fun buildSeriesTimeline(
 }
 
 @Composable
-private fun MissingVolumeGhostRow(item: SeriesTimelineItem.MissingGhost) {
+private fun MissingVolumeGhostRow(
+    item: SeriesTimelineItem.MissingGhost,
+    existingRating: Int = 0,
+    onRateClick: (() -> Unit)? = null
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -477,6 +527,30 @@ private fun MissingVolumeGhostRow(item: SeriesTimelineItem.MissingGhost) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (onRateClick != null) {
+                    val gold = starGoldColor(androidx.compose.foundation.isSystemInDarkTheme())
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onRateClick),
+                        shape = RoundedCornerShape(8.dp),
+                        color = gold.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Star, contentDescription = null, tint = gold, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = if (existingRating > 0) "Rated $existingRating/5 · Edit" else "Already read? Rate",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = gold
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -540,6 +614,9 @@ private fun SeriesBookRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatusPill(status = book.readingStatus)
+                    if (book.userRating in 1..5) {
+                        RatingBadgePill(rating = book.userRating)
+                    }
                     if (book.progressPercent > 0.01f) {
                         Text(
                             text = "${(book.progressPercent * 100).roundToInt()}%",

@@ -5,6 +5,7 @@ import com.bookphone.app.data.db.BookCollectionEntity
 import com.bookphone.app.data.db.BookCollectionItemEntity
 import com.bookphone.app.data.db.BookEntity
 import com.bookphone.app.data.db.BookPhoneDatabase
+import com.bookphone.app.data.db.ExternalBookRatingEntity
 import com.bookphone.app.data.db.LibraryTasteProfileEntity
 import com.bookphone.app.data.db.QuoteHighlightEntity
 import com.bookphone.app.data.db.ReadingStatus
@@ -88,8 +89,64 @@ data class LocalTasteDna(
     val languageCounts: Map<String, Int> = emptyMap(),
     val topGenres: List<Pair<String, Int>> = emptyList(),
     val topAuthors: List<Pair<String, Int>> = emptyList(),
-    val mostQuotedBooks: List<Pair<String, Int>> = emptyList()
+    val mostQuotedBooks: List<Pair<String, Int>> = emptyList(),
+    val ratedLibraryCount: Int = 0,
+    val ratedExternalCount: Int = 0,
+    val averageRating: Float = 0f,
+    val lovedBooksCount: Int = 0,
+    val topRatedBooks: List<Triple<String, String, Int>> = emptyList() // (title, author, rating)
+) {
+    val totalRatedCount: Int get() = ratedLibraryCount + ratedExternalCount
+}
+
+data class RatedBookSignal(
+    val normalizedKey: String,
+    val title: String,
+    val author: String,
+    val genres: String,
+    val rating: Int,
+    val reviewNote: String,
+    val isExternal: Boolean,
+    val updatedAt: Long
 )
+
+data class RatingTasteProfile(
+    val loved: List<RatedBookSignal>,
+    val mixed: List<RatedBookSignal>,
+    val disliked: List<RatedBookSignal>,
+    val authorAffinityBySurname: Map<String, Float>,
+    val lovedGenres: Set<String>,
+    val dislikedGenres: Set<String>,
+    val alreadyRatedKeys: Set<String>
+) {
+    val totalCount: Int get() = loved.size + mixed.size + disliked.size
+
+    fun formatPromptBlock(maxLoved: Int = 14, maxDisliked: Int = 8): String {
+        if (totalCount == 0) return ""
+        return buildString {
+            if (loved.isNotEmpty()) {
+                appendLine("Reader's HIGHLY RATED favorites (4-5 stars; includes both library & online books - strongly align tone, depth & quality with these):")
+                loved.take(maxLoved).forEach { r ->
+                    val origin = if (r.isExternal) " [External/Online]" else ""
+                    val genrePart = r.genres.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+                    val notePart = r.reviewNote.takeIf { it.isNotBlank() }?.let { " | Reader note: \"${it.take(120)}\"" }.orEmpty()
+                    appendLine("- ${r.rating}/5 \"${r.title}\" by ${r.author}$origin$genrePart$notePart")
+                }
+            }
+            if (disliked.isNotEmpty()) {
+                appendLine("Reader's LOW RATED dislikes (1-2 stars - avoid similar flaws, pacing, or authors):")
+                disliked.take(maxDisliked).forEach { r ->
+                    val notePart = r.reviewNote.takeIf { it.isNotBlank() }?.let { " | Reader note: \"${it.take(120)}\"" }.orEmpty()
+                    appendLine("- ${r.rating}/5 \"${r.title}\" by ${r.author}$notePart")
+                }
+            }
+            if (mixed.isNotEmpty()) {
+                val sample = mixed.take(4).joinToString("; ") { "3/5 \"${it.title}\" (${it.author})" }
+                appendLine("Reader's 3/5 mixed books: $sample")
+            }
+        }.trim()
+    }
+}
 
 data class CuratedStepDraft(
     val book: BookEntity?, // null when missing classic / ghost slot
@@ -123,6 +180,7 @@ class LibraryCuratorEngine(
 
     suspend fun curateRoadmap(
         allBooks: List<BookEntity>,
+        externalRatings: List<ExternalBookRatingEntity> = emptyList(),
         compassScores: Map<Long, BookCompassScore>,
         quotes: List<QuoteHighlightEntity>,
         tasteDna: LocalTasteDna,
@@ -147,12 +205,14 @@ class LibraryCuratorEngine(
             return@withContext Result.failure(IllegalStateException("Add a book folder first so the curator can analyze your library."))
         }
 
+        val ratingSignals = buildRatingTasteProfile(allBooks, externalRatings)
         val candidates = selectCandidatePool(
             books = langScoped,
             compassScores = compassScores,
             template = template,
             query = effectivePrompt,
             tasteDna = tasteDna,
+            ratingProfile = ratingSignals,
             maxCandidates = 185
         )
 
@@ -162,7 +222,8 @@ class LibraryCuratorEngine(
                     candidates = candidates,
                     compassScores = compassScores,
                     template = template,
-                    prompt = effectivePrompt
+                    prompt = effectivePrompt,
+                    ratingProfile = ratingSignals
                 )
             )
         }
@@ -183,22 +244,23 @@ class LibraryCuratorEngine(
                 ReadingStatus.WANT_TO_READ -> "UP_NEXT"
                 else -> "UNREAD"
             }
-            "[${b.id}] ${b.title.take(70)} - ${b.authorNormalized.take(40)} | ${b.language.uppercase()}$serPart$genrePart | $statusPart | ~${hours}h$cefrPart"
+            val ratingPart = if (b.userRating in 1..5) " | Rated ${b.userRating}/5" else ""
+            "[${b.id}] ${b.title.take(70)} - ${b.authorNormalized.take(40)} | ${b.language.uppercase()}$serPart$genrePart | $statusPart$ratingPart | ~${hours}h$cefrPart"
         }
 
         val missingRule = if (includeMissingSuggestions) {
-            "Also include 1-2 optional 'missing_recommendations' for foundational books NOT in the catalog that would elevate this vector (keep 80-90% strictly from the user's catalog!)."
+            "Also include 1-2 optional 'missing_recommendations' for foundational books NOT in the catalog and NOT already rated by the user that would elevate this vector (keep 80-90% strictly from the user's catalog!)."
         } else {
             "Return an empty 'missing_recommendations' array and recommend ONLY books from the provided catalog."
         }
 
         val systemPrompt = """
             You are an expert personal librarian & reading-vector architect inside BookPhone.
-            The user has a personal library of ${allBooks.size} total books (${tasteDna.finishedCount} finished, ${tasteDna.unreadCount} unread).
+            The user has a personal library of ${allBooks.size} total books (${tasteDna.finishedCount} finished, ${tasteDna.unreadCount} unread, ${ratingSignals.totalCount} rated across library & online).
             Below is the pre-filtered candidate pool of ${candidates.size} books from their actual device library.
             RULES:
             1. Select 5 to 9 books strictly using exact integer "book_id" values from the [id] brackets in the catalog below, ordered as a coherent progression (e.g., Entry -> Core -> Deep -> Masterpiece).
-            2. Prefer UNREAD or IN-PROGRESS books unless a finished book is an essential anchor.
+            2. Prefer UNREAD or IN-PROGRESS books unless a finished/highly-rated book is an essential anchor. Actively prioritize styles, themes, and authors aligned with their 4-5/5 favorites and steer away from their 1-2/5 dislikes.
             3. $missingRule
             4. Write the collection title, description, and each book's 1-2 sentence rationale in the SAME language as the user's question (or concise Russian if the request is in Russian, English if English).
             5. Return ONLY valid JSON:
@@ -224,6 +286,7 @@ class LibraryCuratorEngine(
             }
         """.trimIndent()
 
+        val ratingsPromptBlock = ratingSignals.formatPromptBlock()
         val userPrompt = buildString {
             appendLine("User Request: $effectivePrompt")
             if (tasteProfile != null && tasteProfile.archetype.isNotBlank()) {
@@ -234,6 +297,10 @@ class LibraryCuratorEngine(
                         "top authors=${tasteDna.topAuthors.take(4).joinToString { it.first }}, " +
                         "English level=${tasteDna.cefrLabel} (~${tasteDna.estimatedVocabSize} words)"
                 )
+            }
+            if (ratingsPromptBlock.isNotBlank()) {
+                appendLine()
+                appendLine(ratingsPromptBlock)
             }
             if (quotes.isNotEmpty()) {
                 val sampleQuotes = quotes.take(3).joinToString(" / ") { "\"${it.quoteText.take(90)}\" (${it.bookTitle})" }
@@ -261,13 +328,15 @@ class LibraryCuratorEngine(
                 fallbackTitle = template?.title ?: "AI Reading Roadmap",
                 fallbackColor = template?.accentColorKey ?: "terracotta",
                 sourcePrompt = effectivePrompt,
-                includeMissing = includeMissingSuggestions
+                includeMissing = includeMissingSuggestions,
+                alreadyRatedExternalKeys = ratingSignals.alreadyRatedKeys
             )
         }
     }
 
     suspend fun generateAiTastePortrait(
         allBooks: List<BookEntity>,
+        externalRatings: List<ExternalBookRatingEntity> = emptyList(),
         quotes: List<QuoteHighlightEntity>,
         dna: LocalTasteDna,
         config: AiTranslatorConfig
@@ -278,10 +347,15 @@ class LibraryCuratorEngine(
             )
         }
 
+        val ratingSignals = buildRatingTasteProfile(allBooks, externalRatings)
+        val ratingsPromptBlock = ratingSignals.formatPromptBlock(maxLoved = 18, maxDisliked = 10)
         val finishedTitles = allBooks.filter { it.readingStatus == ReadingStatus.FINISHED }
             .sortedByDescending { it.lastReadAt }
             .take(25)
-            .joinToString("; ") { "${it.title} (${it.authorNormalized})" }
+            .joinToString("; ") {
+                val r = if (it.userRating in 1..5) " [${it.userRating}/5]" else ""
+                "${it.title} (${it.authorNormalized})$r"
+            }
         val readingTitles = allBooks.filter { it.readingStatus == ReadingStatus.READING }
             .sortedByDescending { it.lastReadAt }
             .take(10)
@@ -290,11 +364,12 @@ class LibraryCuratorEngine(
         val sampleQuotes = quotes.take(8).joinToString("\n") { "- \"${it.quoteText.take(140)}\" (${it.bookTitle})" }
 
         val systemPrompt = """
-            You are a perceptive literary critic creating a concise personal "Reading Taste DNA" portrait from a reader's library, finished books, and saved quotes.
+            You are a perceptive literary critic creating a concise personal "Reading Taste DNA" portrait from a reader's explicit book ratings (both library & online books), finished books, and saved quotes.
+            Pay special attention to their 4-5/5 favorites, 1-2/5 dislikes, and personal notes.
             Return ONLY valid JSON:
             {
               "archetype": "Memorable 2-4 word reader archetype in English (e.g., 'Atmospheric Worldbuilder')",
-              "summary_ru": "2-3 vivid sentences in Russian describing what draws this reader in, their pacing, and recurring themes",
+              "summary_ru": "2-3 vivid sentences in Russian describing what draws this reader in, their pacing, what they dislike, and recurring themes",
               "summary_en": "2 vivid sentences in English",
               "favorite_themes": ["theme 1", "theme 2", "theme 3", "theme 4"],
               "blind_spots": ["1-2 genres or eras under-explored in their reading that they might love"]
@@ -302,13 +377,18 @@ class LibraryCuratorEngine(
         """.trimIndent()
 
         val userPrompt = buildString {
-            appendLine("Library stats: ${dna.totalBooks} books (${dna.finishedCount} finished, ${dna.readingCount} reading, ${dna.quotesCount} quotes, EN level ${dna.cefrLabel}).")
+            appendLine("Library stats: ${dna.totalBooks} books (${dna.finishedCount} finished, ${dna.readingCount} reading, ${dna.totalRatedCount} rated, ${dna.quotesCount} quotes, EN level ${dna.cefrLabel}).")
             appendLine("Top genres: ${dna.topGenres.take(6).joinToString { "${it.first} (${it.second})" }}")
             appendLine("Top authors: ${dna.topAuthors.take(6).joinToString { "${it.first} (${it.second})" }}")
+            if (ratingsPromptBlock.isNotBlank()) {
+                appendLine()
+                appendLine(ratingsPromptBlock)
+                appendLine()
+            }
             if (finishedTitles.isNotBlank()) appendLine("Finished books: $finishedTitles")
             if (readingTitles.isNotBlank()) appendLine("Currently reading: $readingTitles")
             if (sampleQuotes.isNotBlank()) appendLine("Saved quotes:\n$sampleQuotes")
-            if (finishedTitles.isBlank() && sampleQuotes.isBlank()) {
+            if (finishedTitles.isBlank() && sampleQuotes.isBlank() && ratingsPromptBlock.isBlank()) {
                 appendLine("Representative books in library: $sampleCatalog")
             }
         }
@@ -363,11 +443,94 @@ class LibraryCuratorEngine(
 
     companion object {
 
+        fun buildRatingTasteProfile(
+            allBooks: List<BookEntity>,
+            externalRatings: List<ExternalBookRatingEntity>
+        ): RatingTasteProfile {
+            val signals = ArrayList<RatedBookSignal>()
+            val seenKeys = HashSet<String>()
+
+            for (b in allBooks) {
+                if (b.userRating !in 1..5) continue
+                val key = MetadataEnricher.canonicalExternalKey(b.title, b.authorNormalized)
+                seenKeys.add(key)
+                signals.add(
+                    RatedBookSignal(
+                        normalizedKey = key,
+                        title = b.title,
+                        author = b.authorNormalized,
+                        genres = b.genres,
+                        rating = b.userRating,
+                        reviewNote = b.userReviewNote,
+                        isExternal = false,
+                        updatedAt = b.ratedAt
+                    )
+                )
+            }
+            for (ext in externalRatings) {
+                if (ext.rating !in 1..5) continue
+                val key = ext.normalizedKey.ifBlank { MetadataEnricher.canonicalExternalKey(ext.title, ext.author) }
+                if (!seenKeys.add(key)) continue
+                signals.add(
+                    RatedBookSignal(
+                        normalizedKey = key,
+                        title = ext.title,
+                        author = ext.author,
+                        genres = ext.genres,
+                        rating = ext.rating,
+                        reviewNote = ext.reviewNote,
+                        isExternal = true,
+                        updatedAt = ext.updatedAt
+                    )
+                )
+            }
+
+            val loved = signals.filter { it.rating >= 4 }
+                .sortedWith(compareByDescending<RatedBookSignal> { it.rating }.thenByDescending { it.updatedAt })
+            val mixed = signals.filter { it.rating == 3 }
+                .sortedByDescending { it.updatedAt }
+            val disliked = signals.filter { it.rating <= 2 }
+                .sortedWith(compareBy<RatedBookSignal> { it.rating }.thenByDescending { it.updatedAt })
+
+            val authorAffinity = HashMap<String, Float>()
+            val lovedGenres = HashSet<String>()
+            val dislikedGenres = HashSet<String>()
+
+            for (sig in signals) {
+                val delta = when (sig.rating) {
+                    5 -> 9f
+                    4 -> 5f
+                    3 -> 0.5f
+                    2 -> -6f
+                    else -> -10f
+                }
+                val surname = LibraryIntelligence.extractAuthorSurnameKey(sig.author)
+                if (surname.length >= 3) {
+                    authorAffinity[surname] = ((authorAffinity[surname] ?: 0f) + delta).coerceIn(-16f, 18f)
+                }
+                val gList = sig.genres.split(',').map { it.trim().lowercase(Locale.ROOT) }.filter { it.length >= 3 }
+                if (sig.rating >= 4) lovedGenres.addAll(gList)
+                else if (sig.rating <= 2) dislikedGenres.addAll(gList)
+            }
+            dislikedGenres.removeAll(lovedGenres)
+
+            return RatingTasteProfile(
+                loved = loved,
+                mixed = mixed,
+                disliked = disliked,
+                authorAffinityBySurname = authorAffinity,
+                lovedGenres = lovedGenres,
+                dislikedGenres = dislikedGenres,
+                alreadyRatedKeys = seenKeys
+            )
+        }
+
         fun computeLocalTasteDna(
             allBooks: List<BookEntity>,
             quotes: List<QuoteHighlightEntity>,
             vocabCardsCount: Int,
-            estimatedVocabSize: Int
+            estimatedVocabSize: Int,
+            externalRatings: List<ExternalBookRatingEntity> = emptyList()
         ): LocalTasteDna {
             val finished = allBooks.filter { it.readingStatus == ReadingStatus.FINISHED }
             val reading = allBooks.filter { it.readingStatus == ReadingStatus.READING }
@@ -377,16 +540,31 @@ class LibraryCuratorEngine(
                 .groupBy { it.language.lowercase(Locale.ROOT).ifBlank { "other" } }
                 .mapValues { it.value.size }
 
-            // Weight finished & reading books 3x higher than unread library shelf for real taste signal
+            val ratedLib = allBooks.filter { it.userRating in 1..5 }
+            val ratedExt = externalRatings.filter { it.rating in 1..5 }
+            val allRatings = ratedLib.map { it.userRating } + ratedExt.map { it.rating }
+            val avgRating = if (allRatings.isNotEmpty()) allRatings.sum().toFloat() / allRatings.size.toFloat() else 0f
+            val lovedCount = allRatings.count { it >= 4 }
+
+            // Weight finished/reading books AND explicit star ratings (both library and online!)
             val genreWeights = HashMap<String, Int>()
             val authorWeights = HashMap<String, Int>()
             for (b in allBooks) {
-                val w = when (b.readingStatus) {
+                val baseW = when (b.readingStatus) {
                     ReadingStatus.FINISHED -> 4
                     ReadingStatus.READING -> 3
                     ReadingStatus.WANT_TO_READ -> 2
                     else -> 1
                 }
+                val ratingDelta = when (b.userRating) {
+                    5 -> 7
+                    4 -> 4
+                    3 -> 0
+                    2 -> -3
+                    1 -> -5
+                    else -> 0
+                }
+                val w = baseW + ratingDelta
                 if (b.authorNormalized.isNotBlank() && !b.authorNormalized.equals("Unknown Author", true)) {
                     authorWeights[b.authorNormalized] = (authorWeights[b.authorNormalized] ?: 0) + w
                 }
@@ -394,6 +572,31 @@ class LibraryCuratorEngine(
                     genreWeights[g] = (genreWeights[g] ?: 0) + w
                 }
             }
+            for (ext in ratedExt) {
+                val extW = when (ext.rating) {
+                    5 -> 8
+                    4 -> 5
+                    3 -> 1
+                    2 -> -3
+                    else -> -5
+                }
+                if (ext.author.isNotBlank() && !ext.author.equals("Unknown Author", true)) {
+                    authorWeights[ext.author] = (authorWeights[ext.author] ?: 0) + extW
+                }
+                ext.genres.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { g ->
+                    genreWeights[g] = (genreWeights[g] ?: 0) + extW
+                }
+            }
+
+            val topRated = (
+                ratedLib.map { Triple(it.title, it.authorNormalized, it.userRating) to it.ratedAt } +
+                    ratedExt.map { Triple(it.title, it.author, it.rating) to it.updatedAt }
+                )
+                .filter { it.first.third >= 4 }
+                .sortedWith(compareByDescending<Pair<Triple<String, String, Int>, Long>> { it.first.third }.thenByDescending { it.second })
+                .map { it.first }
+                .distinctBy { it.first.lowercase(Locale.ROOT) }
+                .take(6)
 
             val mostQuoted = quotes
                 .filter { it.bookTitle.isNotBlank() }
@@ -420,16 +623,21 @@ class LibraryCuratorEngine(
                 estimatedVocabSize = estimatedVocabSize,
                 cefrLabel = cefr,
                 languageCounts = langCounts,
-                topGenres = genreWeights.entries.sortedByDescending { it.value }.take(6).map { it.key to it.value },
-                topAuthors = authorWeights.entries.sortedByDescending { it.value }.take(6).map { it.key to it.value },
-                mostQuotedBooks = mostQuoted
+                topGenres = genreWeights.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(6).map { it.key to it.value },
+                topAuthors = authorWeights.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(6).map { it.key to it.value },
+                mostQuotedBooks = mostQuoted,
+                ratedLibraryCount = ratedLib.size,
+                ratedExternalCount = ratedExt.size,
+                averageRating = avgRating,
+                lovedBooksCount = lovedCount,
+                topRatedBooks = topRated
             )
         }
 
         /**
          * Scale-aware candidate pool selector: handles 10..5,000+ books cleanly.
          * Keeps 100% of library when small, or selects the top high-signal diverse books
-         * matched to query keywords, template heuristics, i+1 profile, and Taste DNA.
+         * matched to query keywords, template heuristics, i+1 profile, star ratings, and Taste DNA.
          */
         fun selectCandidatePool(
             books: List<BookEntity>,
@@ -437,6 +645,7 @@ class LibraryCuratorEngine(
             template: CuratorTemplate?,
             query: String,
             tasteDna: LocalTasteDna,
+            ratingProfile: RatingTasteProfile? = null,
             maxCandidates: Int = 185
         ): List<BookEntity> {
             if (books.size <= maxCandidates) return books
@@ -458,6 +667,16 @@ class LibraryCuratorEngine(
                 }
                 for (kw in templateKeywords) {
                     if (haystack.contains(kw)) score += 4.5
+                }
+
+                // Explicit star-rating affinity from BOTH device library AND online rated books!
+                if (ratingProfile != null) {
+                    val surname = LibraryIntelligence.extractAuthorSurnameKey(b.authorNormalized)
+                    val affinity = ratingProfile.authorAffinityBySurname[surname] ?: 0f
+                    if (affinity != 0f) score += affinity * 0.75
+                    if (ratingProfile.lovedGenres.any { haystack.contains(it) }) score += 3.5
+                    if (ratingProfile.dislikedGenres.any { haystack.contains(it) }) score -= 2.5
+                    if (b.userRating in 1..2) score -= 9.0
                 }
 
                 when (template) {
@@ -506,7 +725,8 @@ class LibraryCuratorEngine(
             candidates: List<BookEntity>,
             compassScores: Map<Long, BookCompassScore>,
             template: CuratorTemplate?,
-            prompt: String
+            prompt: String,
+            ratingProfile: RatingTasteProfile? = null
         ): CuratedRoadmapDraft {
             val ordered = when (template) {
                 CuratorTemplate.ENGLISH_ESCALATOR -> candidates
@@ -515,7 +735,11 @@ class LibraryCuratorEngine(
                     .sortedByDescending { compassScores[it.id]?.knownCoveragePercent ?: 75f }
                 CuratorTemplate.WEEKEND_READS -> candidates.sortedBy { it.fileSize }
                 else -> candidates.sortedWith(
-                    compareBy<BookEntity> { it.readingStatus == ReadingStatus.FINISHED }
+                    compareBy<BookEntity> { it.readingStatus == ReadingStatus.FINISHED || it.userRating in 1..2 }
+                        .thenByDescending { b ->
+                            val s = LibraryIntelligence.extractAuthorSurnameKey(b.authorNormalized)
+                            ratingProfile?.authorAffinityBySurname?.get(s) ?: 0f
+                        }
                         .thenBy { it.fileSize }
                 )
             }.take(6)
@@ -523,10 +747,12 @@ class LibraryCuratorEngine(
             val tags = listOf("Entry", "Core", "Core", "Deep", "Deep", "Masterpiece")
             val steps = ordered.mapIndexed { idx, b ->
                 val comp = compassScores[b.id]
-                val hint = if (comp != null) {
-                    "${comp.cefrBand} · ${comp.knownCoveragePercent.roundToInt()}% familiar vocabulary."
-                } else {
-                    "Selected locally from your library (${b.language.uppercase()})."
+                val s = LibraryIntelligence.extractAuthorSurnameKey(b.authorNormalized)
+                val affinity = ratingProfile?.authorAffinityBySurname?.get(s) ?: 0f
+                val hint = when {
+                    comp != null -> "${comp.cefrBand} · ${comp.knownCoveragePercent.roundToInt()}% familiar vocabulary."
+                    affinity >= 5f -> "Aligned with your top-rated favorites (${b.language.uppercase()})."
+                    else -> "Selected locally from your library (${b.language.uppercase()})."
                 }
                 CuratedStepDraft(
                     book = b,
@@ -551,7 +777,8 @@ class LibraryCuratorEngine(
             fallbackTitle: String,
             fallbackColor: String,
             sourcePrompt: String,
-            includeMissing: Boolean
+            includeMissing: Boolean,
+            alreadyRatedExternalKeys: Set<String> = emptySet()
         ): CuratedRoadmapDraft {
             val jsonStr = EnglishAiCoach.extractJsonObject(rawText)
             if (jsonStr != null) {
@@ -582,11 +809,13 @@ class LibraryCuratorEngine(
 
                     if (includeMissing) {
                         val missArr = obj.optJSONArray("missing_recommendations") ?: JSONArray()
-                        for (i in 0 until minOf(missArr.length(), 3)) {
+                        for (i in 0 until minOf(missArr.length(), 4)) {
                             val m = missArr.optJSONObject(i) ?: continue
                             val mTitle = m.optString("title").trim()
                             val mAuthor = m.optString("author").trim()
                             if (mTitle.isNotBlank()) {
+                                val extKey = MetadataEnricher.canonicalExternalKey(mTitle, mAuthor)
+                                if (extKey in alreadyRatedExternalKeys) continue
                                 // Check if user actually owns it by title!
                                 val owned = allBooks.firstOrNull { it.title.equals(mTitle, ignoreCase = true) }
                                 if (owned != null && usedIds.add(owned.id)) {

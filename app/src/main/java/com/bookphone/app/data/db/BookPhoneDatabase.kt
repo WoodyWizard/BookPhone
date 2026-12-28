@@ -32,9 +32,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QuoteHighlightEntity::class,
         BookCollectionEntity::class,
         BookCollectionItemEntity::class,
-        LibraryTasteProfileEntity::class
+        LibraryTasteProfileEntity::class,
+        ExternalBookRatingEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class BookPhoneDatabase : RoomDatabase() {
@@ -46,6 +47,7 @@ abstract class BookPhoneDatabase : RoomDatabase() {
     abstract fun companionDao(): CompanionDao
     abstract fun quoteHighlightDao(): QuoteHighlightDao
     abstract fun collectionDao(): CollectionDao
+    abstract fun externalRatingDao(): ExternalRatingDao
 
     companion object {
         @Volatile
@@ -410,6 +412,36 @@ abstract class BookPhoneDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN userRating INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE books ADD COLUMN userReviewNote TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE books ADD COLUMN ratedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS external_book_ratings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        normalizedKey TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        year INTEGER,
+                        genres TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        coverUrl TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        rating INTEGER NOT NULL,
+                        reviewNote TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_external_book_ratings_normalizedKey ON external_book_ratings(normalizedKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_external_book_ratings_rating ON external_book_ratings(rating)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_external_book_ratings_updatedAt ON external_book_ratings(updatedAt)")
+            }
+        }
+
         fun getInstance(context: Context): BookPhoneDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -425,7 +457,8 @@ abstract class BookPhoneDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .addCallback(object : Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {

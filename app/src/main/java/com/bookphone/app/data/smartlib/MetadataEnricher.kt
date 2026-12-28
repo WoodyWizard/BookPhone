@@ -24,6 +24,17 @@ data class BookEnrichmentResult(
     val source: String
 )
 
+data class OnlineBookCandidate(
+    val normalizedKey: String,
+    val title: String,
+    val author: String,
+    val year: Int? = null,
+    val genres: String = "",
+    val language: String = "unknown",
+    val coverUrl: String = "",
+    val source: String = "OpenLibrary"
+)
+
 /**
  * Online metadata & Series Completeness Radar lookup powered by:
  * 1. FantLab Public API (gold standard for Russian & English SFF cycles, volume numbers & novellas)
@@ -33,7 +44,178 @@ object MetadataEnricher {
 
     private const val CONNECT_TIMEOUT_MS = 12_000
     private const val READ_TIMEOUT_MS = 15_000
-    private const val USER_AGENT = "BookPhone/2.0 (Android E-Book Reader)"
+    private const val USER_AGENT = "BookPhone/3.2 (Android E-Book Reader)"
+
+    fun canonicalExternalKey(title: String, author: String): String {
+        val normTitle = LibraryIntelligence.transliterateCyrillicToLatin(title)
+            .replace(Regex("[^a-z0-9]+"), "")
+            .take(48)
+        val normAuthor = LibraryIntelligence.extractAuthorSurnameKey(author)
+            .ifBlank {
+                LibraryIntelligence.transliterateCyrillicToLatin(author)
+                    .replace(Regex("[^a-z0-9]+"), "")
+                    .take(24)
+            }
+        return if (normAuthor.isNotBlank()) "${normAuthor}__${normTitle}" else normTitle
+    }
+
+    /**
+     * Searches books online (FantLab for Cyrillic / Russian queries + OpenLibrary globally)
+     * so users can rate any book they read outside BookPhone to train their Taste DNA & AI Curator.
+     */
+    suspend fun searchBooksOnline(query: String): Result<List<OnlineBookCandidate>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            return@withContext Result.failure(IllegalArgumentException("Enter at least 2 characters to search."))
+        }
+        val hasCyrillic = trimmed.any { it in '\u0400'..'\u04FF' }
+        val results = LinkedHashMap<String, OnlineBookCandidate>()
+
+        fun addAllUnique(list: List<OnlineBookCandidate>) {
+            for (cand in list) {
+                if (cand.title.isBlank() || cand.normalizedKey.isBlank()) continue
+                results.putIfAbsent(cand.normalizedKey, cand)
+            }
+        }
+
+        var lastError: Throwable? = null
+        if (hasCyrillic) {
+            runCatching { searchFantLabBooks(trimmed) }
+                .onSuccess { addAllUnique(it) }
+                .onFailure { lastError = it }
+            if (results.size < 8) {
+                runCatching { searchOpenLibraryBooks(trimmed) }
+                    .onSuccess { addAllUnique(it) }
+                    .onFailure { if (lastError == null) lastError = it }
+            }
+        } else {
+            runCatching { searchOpenLibraryBooks(trimmed) }
+                .onSuccess { addAllUnique(it) }
+                .onFailure { lastError = it }
+        }
+
+        if (results.isEmpty() && lastError != null) {
+            return@withContext Result.failure(
+                IllegalStateException("Online search failed. Check your internet connection or add the book manually.")
+            )
+        }
+        Result.success(results.values.take(16))
+    }
+
+    internal fun parseOpenLibrarySearchJson(body: String): List<OnlineBookCandidate> {
+        val json = JSONObject(body)
+        val docs = json.optJSONArray("docs") ?: return emptyList()
+        val out = mutableListOf<OnlineBookCandidate>()
+        for (i in 0 until minOf(docs.length(), 16)) {
+            val doc = docs.optJSONObject(i) ?: continue
+            val title = doc.optString("title").trim()
+            if (title.isBlank()) continue
+            val author = doc.optJSONArray("author_name")?.optString(0)?.trim().orEmpty()
+                .ifBlank { "Unknown Author" }
+            val year = doc.optInt("first_publish_year", 0).takeIf { it in 1400..2100 }
+            val coverId = doc.optInt("cover_i", 0)
+            val coverUrl = if (coverId > 0) "https://covers.openlibrary.org/b/id/$coverId-M.jpg" else ""
+            val genres = doc.optJSONArray("subject")?.let { arr ->
+                (0 until minOf(arr.length(), 14))
+                    .mapNotNull { arr.optString(it)?.trim() }
+                    .filter { s -> isCleanGenreSubject(s) }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
+                    .take(4)
+                    .joinToString(", ")
+            }.orEmpty()
+            val lang = doc.optJSONArray("language")?.let { arr ->
+                var chosen = "unknown"
+                for (l in 0 until minOf(arr.length(), 5)) {
+                    val code = arr.optString(l).lowercase(Locale.ROOT)
+                    if (code == "eng") {
+                        chosen = "en"
+                        break
+                    }
+                    if (code == "rus") chosen = "ru"
+                }
+                chosen
+            } ?: "unknown"
+            val key = canonicalExternalKey(title, author)
+            if (key.isNotBlank()) {
+                out.add(
+                    OnlineBookCandidate(
+                        normalizedKey = key,
+                        title = title,
+                        author = author,
+                        year = year,
+                        genres = genres,
+                        language = lang,
+                        coverUrl = coverUrl,
+                        source = "OpenLibrary"
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    internal fun parseFantLabSearchJson(body: String): List<OnlineBookCandidate> {
+        val arr = parseJsonArrayOrField(body, "matches")
+        val out = mutableListOf<OnlineBookCandidate>()
+        for (i in 0 until minOf(arr.length(), 16)) {
+            val item = arr.optJSONObject(i) ?: continue
+            val typeName = item.optString("work_type_name").lowercase(Locale.ROOT)
+            if (typeName.contains("антолог") || typeName.contains("сборник") || typeName.contains("журнал")) continue
+            val titleRu = item.optString("rusname").trim()
+            val titleOrig = item.optString("name").trim()
+            val title = titleRu.ifBlank { titleOrig }
+            if (title.isBlank()) continue
+            val author = item.optString("fullname").trim()
+                .ifBlank { item.optString("autor_rusname").trim() }
+                .ifBlank { item.optString("autor_name").trim() }
+                .ifBlank { "Unknown Author" }
+            val year = item.optInt("year", 0).takeIf { it in 1400..2100 }
+            val picRel = item.optString("pic_edition_id").trim().takeIf { it.isNotBlank() && it != "0" }
+            val coverUrl = if (picRel != null) "https://data.fantlab.ru/images/editions/small/$picRel" else ""
+            val key = canonicalExternalKey(title, author)
+            if (key.isNotBlank()) {
+                out.add(
+                    OnlineBookCandidate(
+                        normalizedKey = key,
+                        title = title,
+                        author = author,
+                        year = year,
+                        genres = typeName.replaceFirstChar { it.uppercase() }.takeIf { it.isNotBlank() }.orEmpty(),
+                        language = if (titleRu.isNotBlank()) "ru" else "en",
+                        coverUrl = coverUrl,
+                        source = "FantLab"
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun isCleanGenreSubject(raw: String): Boolean {
+        if (raw.length !in 3..26) return false
+        if (raw.contains('(') || raw.contains(')') || raw.contains(':') || raw.contains("--")) return false
+        val low = raw.lowercase(Locale.ROOT)
+        if (low.startsWith("nyt") || low.contains("daisy") || low.contains("accessible") ||
+            low.contains("large type") || low.contains("reading level") || low.contains("bestseller") ||
+            low.contains("award") || low.contains("translation") || low.contains("in literature") ||
+            low.contains("open library") || low.contains("internet archive")
+        ) return false
+        return true
+    }
+
+    private fun searchOpenLibraryBooks(query: String): List<OnlineBookCandidate> {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val body = httpGet(
+            "https://openlibrary.org/search.json?q=$q&limit=14&fields=title,author_name,first_publish_year,cover_i,subject,language"
+        ) ?: error("OpenLibrary unavailable")
+        return parseOpenLibrarySearchJson(body)
+    }
+
+    private fun searchFantLabBooks(query: String): List<OnlineBookCandidate> {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val body = httpGet("https://api.fantlab.ru/search-works?q=$q&onlymatches=1") ?: error("FantLab unavailable")
+        return parseFantLabSearchJson(body)
+    }
 
     suspend fun fetchSeriesBibliography(
         seriesName: String,

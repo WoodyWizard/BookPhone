@@ -39,7 +39,9 @@ import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -77,11 +79,13 @@ import com.bookphone.app.data.companion.CharacterSemanticPalette
 import com.bookphone.app.data.db.BookCollectionEntity
 import com.bookphone.app.data.db.BookCollectionItemEntity
 import com.bookphone.app.data.db.BookEntity
+import com.bookphone.app.data.db.ExternalBookRatingEntity
 import com.bookphone.app.data.db.LibraryTasteProfileEntity
 import com.bookphone.app.data.db.ReadingStatus
 import com.bookphone.app.data.smartlib.CuratedRoadmapDraft
 import com.bookphone.app.data.smartlib.CuratorTemplate
 import com.bookphone.app.data.smartlib.LocalTasteDna
+import com.bookphone.app.data.smartlib.MetadataEnricher
 import com.bookphone.app.ui.theme.BookCoverArt
 import com.bookphone.app.ui.theme.EmptyPlaceholder
 import com.bookphone.app.ui.theme.LiterataFontFamily
@@ -108,6 +112,7 @@ fun CollectionsTabContent(
     onOpenAiCurator: () -> Unit,
     onCreateManualCollection: () -> Unit,
     onOpenTasteDna: () -> Unit,
+    onOpenRatedBooksHub: (openMyRatings: Boolean) -> Unit,
     onOpenCollection: (BookCollectionEntity) -> Unit
 ) {
     LazyColumn(
@@ -155,7 +160,9 @@ fun CollectionsTabContent(
                         val genresPreview = tasteDna.topGenres.take(3).joinToString(" · ") { it.first }
                         Text(
                             text = buildString {
-                                append("${tasteDna.finishedCount} finished · ${tasteDna.quotesCount} quotes · EN ${tasteDna.cefrLabel}")
+                                append("${tasteDna.finishedCount} finished")
+                                if (tasteDna.totalRatedCount > 0) append(" · ★ ${tasteDna.totalRatedCount} rated")
+                                append(" · ${tasteDna.quotesCount} quotes · EN ${tasteDna.cefrLabel}")
                                 if (genresPreview.isNotBlank()) append(" · $genresPreview")
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -193,6 +200,68 @@ fun CollectionsTabContent(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("New List", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        // Compact "Rate Online & My Ratings" quick card so users can rate any book outside their phone to train AI
+        item(key = "rate_books_online_strip") {
+            val gold = starGoldColor(androidx.compose.foundation.isSystemInDarkTheme())
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onOpenRatedBooksHub(false) },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.75.dp, gold.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = gold,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (tasteDna.totalRatedCount > 0) {
+                                "Book Ratings (${tasteDna.totalRatedCount}) · Rate Online"
+                            } else {
+                                "Rate Books Online to Train AI"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (tasteDna.totalRatedCount > 0) {
+                                "${tasteDna.ratedLibraryCount} in library · ${tasteDna.ratedExternalCount} online · Avg ★${String.format("%.1f", tasteDna.averageRating)}"
+                            } else {
+                                "Search OpenLibrary & FantLab or log books you already read"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = gold.copy(alpha = 0.14f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Rounded.Language, contentDescription = null, tint = gold, modifier = Modifier.size(13.dp))
+                            Text("Rate", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = gold)
+                        }
+                    }
                 }
             }
         }
@@ -304,12 +373,16 @@ fun CollectionsTabContent(
 @Composable
 fun LibraryCuratorSheet(
     totalBooksCount: Int,
+    totalRatedCount: Int = 0,
+    externalRatingsByKey: Map<String, ExternalBookRatingEntity> = emptyMap(),
     draft: CuratedRoadmapDraft?,
     isLoading: Boolean,
     errorMessage: String?,
     onGenerate: (template: CuratorTemplate?, customQuestion: String, langFilter: String?, includeMissing: Boolean) -> Unit,
     onSaveDraft: (CuratedRoadmapDraft) -> Unit,
     onOpenBookDetail: (Long) -> Unit,
+    onRateMissingBook: (title: String, author: String, existingRating: Int, existingNote: String) -> Unit = { _, _, _, _ -> },
+    onOpenRatedBooksHub: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var selectedTemplate by remember { mutableStateOf<CuratorTemplate?>(CuratorTemplate.PHILOSOPHY_LADDER) }
@@ -335,13 +408,38 @@ fun LibraryCuratorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("AI Library Curator", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = "Analyzes your $totalBooksCount-book library to craft ordered vectors",
+                        text = buildString {
+                            append("Analyzes your $totalBooksCount-book library")
+                            if (totalRatedCount > 0) append(" + $totalRatedCount ratings")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                val gold = starGoldColor(androidx.compose.foundation.isSystemInDarkTheme())
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(onClick = onOpenRatedBooksHub),
+                    shape = RoundedCornerShape(9.dp),
+                    color = gold.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Rounded.Star, contentDescription = null, tint = gold, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (totalRatedCount > 0) "$totalRatedCount rated" else "Rate",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = gold
+                        )
+                    }
                 }
             }
 
@@ -554,6 +652,40 @@ fun LibraryCuratorSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                if (owned == null && step.missingTitle.isNotBlank()) {
+                                    val extKey = MetadataEnricher.canonicalExternalKey(step.missingTitle, step.missingAuthor)
+                                    val extRated = externalRatingsByKey[extKey]
+                                    val gold = starGoldColor(androidx.compose.foundation.isSystemInDarkTheme())
+                                    Spacer(Modifier.height(2.dp))
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                onRateMissingBook(
+                                                    step.missingTitle,
+                                                    step.missingAuthor,
+                                                    extRated?.rating ?: 0,
+                                                    extRated?.reviewNote.orEmpty()
+                                                )
+                                            },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = gold.copy(alpha = 0.14f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Star, contentDescription = null, tint = gold, modifier = Modifier.size(12.dp))
+                                            Text(
+                                                text = if (extRated != null) "Rated ${extRated.rating}/5 · Edit" else "Already read? Rate",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = gold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -581,11 +713,13 @@ fun CollectionDetailSheet(
     items: List<BookCollectionItemEntity>,
     booksById: Map<Long, BookEntity>,
     allBooks: List<BookEntity>,
+    externalRatingsByKey: Map<String, ExternalBookRatingEntity> = emptyMap(),
     onOpenBook: (Long) -> Unit,
     onAddBookToCollection: (bookId: Long, rationale: String, stepTag: String) -> Unit,
     onRemoveItem: (itemId: Long) -> Unit,
     onMoveItem: (itemId: Long, moveUp: Boolean) -> Unit,
     onUpdateItemNote: (itemId: Long, rationale: String, stepTag: String) -> Unit,
+    onRateMissingBook: (title: String, author: String, existingRating: Int, existingNote: String) -> Unit = { _, _, _, _ -> },
     onDeleteCollection: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -747,6 +881,9 @@ fun CollectionDetailSheet(
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
+                                        if (book != null && book.userRating > 0) {
+                                            RatingBadgePill(rating = book.userRating)
+                                        }
                                     }
                                     Text(
                                         text = book?.title ?: item.missingTitle.ifBlank { "Missing recommendation" },
@@ -767,6 +904,40 @@ fun CollectionDetailSheet(
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                    }
+                                    if (book == null && item.missingTitle.isNotBlank()) {
+                                        val extKey = MetadataEnricher.canonicalExternalKey(item.missingTitle, item.missingAuthor)
+                                        val extRated = externalRatingsByKey[extKey]
+                                        val gold = starGoldColor(androidx.compose.foundation.isSystemInDarkTheme())
+                                        Surface(
+                                            modifier = Modifier
+                                                .padding(top = 3.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .clickable {
+                                                    onRateMissingBook(
+                                                        item.missingTitle,
+                                                        item.missingAuthor,
+                                                        extRated?.rating ?: 0,
+                                                        extRated?.reviewNote.orEmpty()
+                                                    )
+                                                },
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = gold.copy(alpha = 0.14f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Star, contentDescription = null, tint = gold, modifier = Modifier.size(11.dp))
+                                                Text(
+                                                    text = if (extRated != null) "Rated ${extRated.rating}/5" else "Rate",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = gold
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -995,6 +1166,7 @@ fun TasteDnaSheet(
     aiError: String?,
     onGenerateAiPortrait: () -> Unit,
     onCurateFromDna: () -> Unit,
+    onOpenRatedBooksHub: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -1036,9 +1208,59 @@ fun TasteDnaSheet(
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     DnaMetric("${dna.finishedCount}", "Finished")
-                    DnaMetric("${dna.readingCount}", "Reading")
+                    DnaMetric("${dna.totalRatedCount}", "Rated")
                     DnaMetric(dna.cefrLabel, "EN Level")
                     DnaMetric("${dna.vocabCardsCount}", "Cards")
+                }
+            }
+
+            if (dna.topRatedBooks.isNotEmpty()) {
+                val gold = starGoldColor(androidx.compose.foundation.isSystemInDarkTheme())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Top Rated Favorites", style = MaterialTheme.typography.labelLarge)
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenRatedBooksHub()
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Manage (${dna.totalRatedCount})", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    dna.topRatedBooks.forEach { (title, _, stars) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = gold.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "★$stars $title",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenRatedBooksHub()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rate Library or Online Books to Train DNA")
                 }
             }
 

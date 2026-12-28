@@ -345,6 +345,8 @@ fun ReaderScreen(
                     translatingCurtainBlock = uiState.translatingCurtainBlock,
                     chapterHighlights = chapterHighlights,
                     nextBookInSeries = uiState.nextBookInSeries,
+                    bookRating = uiState.book?.userRating ?: 0,
+                    onRateBook = viewModel::rateCurrentBook,
                     pageTurnCommand = if (settings.volumeKeyPaging) volumePageSignal else 0,
                     onPositionChanged = viewModel::updateTextPosition,
                     onVisibleBlocksChanged = viewModel::updateVisibleBlocks,

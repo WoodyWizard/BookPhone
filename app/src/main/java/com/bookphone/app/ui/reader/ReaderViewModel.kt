@@ -1625,6 +1625,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { bookmarkDao.deleteById(id) }
     }
 
+    fun rateCurrentBook(rating: Int) {
+        val book = _uiState.value.book ?: return
+        val clamped = rating.coerceIn(0, 5)
+        val ts = if (clamped > 0 || book.userReviewNote.isNotBlank()) System.currentTimeMillis() else 0L
+        val updated = book.copy(userRating = clamped, ratedAt = ts)
+        _uiState.value = _uiState.value.copy(book = updated)
+        viewModelScope.launch(Dispatchers.IO) {
+            bookDao.updateBookRating(book.id, clamped, updated.userReviewNote, ts)
+        }
+    }
+
     private fun scheduleProgressSave(
         book: BookEntity,
         progress: Float,
